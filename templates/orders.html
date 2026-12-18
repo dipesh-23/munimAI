@@ -1,0 +1,269 @@
+{% extends "base.html" %}
+
+{% block title %}Orders - MunimAI{% endblock %}
+
+{% block head %}
+<style>
+    .orders-table {
+        background: white;
+        border-radius: 12px;
+        border: 1px solid var(--border-light);
+        overflow: hidden;
+    }
+    
+    .table-header {
+        display: grid;
+        grid-template-columns: 1fr 2fr 1.5fr 1fr 1fr 1fr 0.8fr;
+        padding: 1rem 1.5rem;
+        background: #f9fafb;
+        font-weight: 600;
+        font-size: 0.85rem;
+        color: var(--text-gray);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        border-bottom: 1px solid var(--border-light);
+    }
+    
+    .table-row {
+        display: grid;
+        grid-template-columns: 1fr 2fr 1.5fr 1fr 1fr 1fr 0.8fr;
+        padding: 1.25rem 1.5rem;
+        border-bottom: 1px solid var(--border-light);
+        transition: background 0.2s;
+        align-items: center;
+    }
+    
+    .table-row:last-child {
+        border-bottom: none;
+    }
+    
+    .table-row:hover {
+        background: #fafafa;
+    }
+    
+    .order-id {
+        font-weight: 600;
+        color: var(--text-dark);
+    }
+    
+    .item-name {
+        color: var(--text-dark);
+    }
+    
+    .item-details {
+        font-size: 0.85rem;
+        color: var(--text-gray);
+        margin-top: 0.25rem;
+    }
+    
+    .supplier-name {
+        color: var(--text-dark);
+        font-size: 0.95rem;
+    }
+    
+    .order-date {
+        color: var(--text-gray);
+        font-size: 0.9rem;
+    }
+    
+    .order-amount {
+        font-weight: 600;
+        color: var(--primary-green);
+        font-size: 1.05rem;
+    }
+    
+    .filters-row {
+        display: flex;
+        gap: 1rem;
+        margin-bottom: 1.5rem;
+    }
+    
+    .filter-select {
+        padding: 0.75rem 1rem;
+        border: 1px solid var(--border-light);
+        border-radius: 8px;
+        font-size: 0.95rem;
+        min-width: 180px;
+    }
+    
+    .invoice-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0.25rem 0.5rem;
+        border-radius: 4px;
+        font-size: 0.75rem;
+        font-weight: 600;
+    }
+    
+    .invoice-badge.processed {
+        background: #dcfce7;
+        color: #166534;
+    }
+    
+    .invoice-badge.pending {
+        background: #fef3c7;
+        color: #92400e;
+    }
+    
+    .invoice-count {
+        display: inline-block;
+        margin-left: 0.25rem;
+        background: white;
+        padding: 0.125rem 0.375rem;
+        border-radius: 3px;
+        font-size: 0.7rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1 class="page-title">Purchase Orders</h1>
+</div>
+
+<div class="card">
+    <div class="filters-row">
+        <select id="supplierFilter" class="filter-select" onchange="filterOrders()">
+            <option value="">All Suppliers</option>
+        </select>
+        <input type="date" id="dateFrom" class="filter-select" onchange="filterOrders()">
+        <input type="date" id="dateTo" class="filter-select" onchange="filterOrders()">
+    </div>
+</div>
+
+<div class="orders-table">
+    <div class="table-header">
+        <div>Order ID</div>
+        <div>Item</div>
+        <div>Supplier</div>
+        <div>Date</div>
+        <div>Qty</div>
+        <div>Total</div>
+        <div>Status</div>
+    </div>
+    <div id="ordersBody"></div>
+</div>
+
+<script>
+let allOrders = [];
+let invoicesByOrder = {};
+
+async function loadOrders() {
+    try {
+        const res = await fetch('/api/orders');
+        const data = await res.json();
+        allOrders = data.orders || [];
+        
+        // Load invoice counts for each order
+        await loadInvoiceCounts();
+        
+        // Populate supplier filter
+        const suppliers = [...new Set(allOrders.map(o => o.supplier_name || 'Unknown'))];
+        const supplierFilter = document.getElementById('supplierFilter');
+        supplierFilter.innerHTML = '<option value="">All Suppliers</option>' + 
+            suppliers.map(s => `<option value="${s}">${s}</option>`).join('');
+        
+        renderOrders(allOrders);
+    } catch (err) {
+        console.error('Failed to load orders:', err);
+    }
+}
+
+async function loadInvoiceCounts() {
+    try {
+        // Load all invoices to match with orders
+        const res = await fetch('/api/invoices');
+        if (!res.ok) return;
+        
+        const data = await res.json();
+        const invoices = data.invoices || [];
+        
+        // Group invoices by order_id
+        invoicesByOrder = {};
+        invoices.forEach(invoice => {
+            if (invoice.matched_order_id) {
+                if (!invoicesByOrder[invoice.matched_order_id]) {
+                    invoicesByOrder[invoice.matched_order_id] = [];
+                }
+                invoicesByOrder[invoice.matched_order_id].push(invoice);
+            }
+        });
+    } catch (err) {
+        console.error('Failed to load invoice counts:', err);
+    }
+}
+
+function getOrderStatus(orderId) {
+    const invoices = invoicesByOrder[orderId] || [];
+    if (invoices.length === 0) {
+        return '<span class="invoice-badge pending">No Invoice</span>';
+    }
+    
+    const paidCount = invoices.filter(inv => inv.decision === 'autopaid').length;
+    const totalCount = invoices.length;
+    
+    if (paidCount === totalCount && totalCount > 0) {
+        return `<span class="invoice-badge processed">✓ Paid<span class="invoice-count">${totalCount}</span></span>`;
+    } else if (paidCount > 0) {
+        return `<span class="invoice-badge processed">✓ Partial<span class="invoice-count">${paidCount}/${totalCount}</span></span>`;
+    } else {
+        return `<span class="invoice-badge pending">⏳ Pending<span class="invoice-count">${totalCount}</span></span>`;
+    }
+}
+
+function renderOrders(orders) {
+    const body = document.getElementById('ordersBody');
+    
+    if (orders.length === 0) {
+        body.innerHTML = `
+            <div style="padding: 3rem; text-align: center; color: var(--text-gray);">
+                <div style="font-size: 3rem; margin-bottom: 1rem; opacity: 0.5;">📦</div>
+                <div>No orders found</div>
+            </div>
+        `;
+        return;
+    }
+    
+    body.innerHTML = orders.map(order => `
+        <div class="table-row">
+            <div class="order-id">${order.order_id}</div>
+            <div>
+                <div class="item-name">${order.item}</div>
+                <div class="item-details">₹${parseFloat(order.unit_price || 0).toFixed(2)} × ${order.qty}</div>
+            </div>
+            <div class="supplier-name">${order.supplier_name || order.supplier_id}</div>
+            <div class="order-date">${order.order_date || 'N/A'}</div>
+            <div>${order.qty}</div>
+            <div class="order-amount">₹${parseFloat(order.total || 0).toFixed(2)}</div>
+            <div>${getOrderStatus(order.order_id)}</div>
+        </div>
+    `).join('');
+}
+
+function filterOrders() {
+    const supplierFilter = document.getElementById('supplierFilter').value;
+    const dateFrom = document.getElementById('dateFrom').value;
+    const dateTo = document.getElementById('dateTo').value;
+    
+    let filtered = allOrders;
+    
+    if (supplierFilter) {
+        filtered = filtered.filter(o => (o.supplier_name || 'Unknown') === supplierFilter);
+    }
+    
+    if (dateFrom) {
+        filtered = filtered.filter(o => o.order_date >= dateFrom);
+    }
+    
+    if (dateTo) {
+        filtered = filtered.filter(o => o.order_date <= dateTo);
+    }
+    
+    renderOrders(filtered);
+}
+
+// Load on page load
+loadOrders();
+</script>
+{% endblock %}

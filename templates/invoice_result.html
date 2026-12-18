@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+
+{% block title %}Invoice Result - MunimAI{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>Invoice Processing Result</h2>
+    
+    <div id="resultContent" style="margin-top: 2rem;">
+        <!-- JavaScript will populate this -->
+    </div>
+    
+    <div style="margin-top: 2rem;">
+        <a href="/dashboard" class="btn">Back to Dashboard</a>
+        <a href="/upload-invoice" class="btn" style="background: #6b7280; margin-left: 1rem;">Upload Another</a>
+    </div>
+</div>
+
+<script>
+// Get result from session storage or URL params
+const result = JSON.parse(sessionStorage.getItem('invoiceResult') || '{}');
+const resultContent = document.getElementById('resultContent');
+
+if (!result.decision) {
+    resultContent.innerHTML = '<p style="color: #ef4444;">No result data found.</p>';
+} else {
+    displayResult(result);
+}
+
+function displayResult(result) {
+    const decision = result.decision;
+    let html = '';
+    
+    // Decision badge
+    const badgeColors = {
+        'PAY': 'background: #10b981; color: white;',
+        'HOLD': 'background: #f59e0b; color: white;',
+        'BLOCK': 'background: #ef4444; color: white;'
+    };
+    
+    const badgeIcons = {
+        'PAY': '✓',
+        'HOLD': '⏸',
+        'BLOCK': '✕'
+    };
+    
+    html += `
+        <div style="text-align: center; margin-bottom: 2rem;">
+            <div style="${badgeColors[decision]} padding: 1rem 2rem; border-radius: 8px; display: inline-block; font-size: 1.5rem; font-weight: bold;">
+                ${badgeIcons[decision]} ${decision}
+            </div>
+        </div>
+    `;
+    
+    // Decided by
+    html += `
+        <div style="padding: 1rem; background: #f9fafb; border-radius: 6px; margin-bottom: 1rem;">
+            <p style="margin: 0;"><strong>Decided by:</strong> ${result.decided_by}</p>
+        </div>
+    `;
+    
+    // Reason - AI Explanation
+    if (result.reason) {
+        const bgColor = decision === 'PAY' ? '#f0fdf4' : decision === 'HOLD' ? '#fffbeb' : '#fee2e2';
+        const borderColor = decision === 'PAY' ? '#10b981' : decision === 'HOLD' ? '#f59e0b' : '#ef4444';
+        const textColor = decision === 'PAY' ? '#166534' : decision === 'HOLD' ? '#78350f' : '#991b1b';
+        const headingColor = decision === 'PAY' ? '#166534' : decision === 'HOLD' ? '#92400e' : '#991b1b';
+        
+        html += `
+            <div style="padding: 1.25rem; background: ${bgColor}; border-left: 4px solid ${borderColor}; border-radius: 8px; margin-bottom: 1rem;">
+                <p style="margin: 0 0 0.75rem 0; font-weight: 600; color: ${headingColor}; font-size: 1rem; display: flex; align-items: center; gap: 0.5rem;">
+                    <i class="fas fa-robot"></i> AI Decision Explanation
+                </p>
+                <p style="margin: 0; color: ${textColor}; line-height: 1.7; white-space: pre-wrap; font-size: 0.95rem;">${result.reason}</p>
+            </div>
+        `;
+    }
+    
+    // Matched order
+    if (result.matched_order_id) {
+        html += `
+            <div style="padding: 1rem; background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; margin-bottom: 1rem;">
+                <p style="margin: 0; color: #166534;"><strong>✓ Matched Purchase Order:</strong> ${result.matched_order_id}</p>
+            </div>
+        `;
+    }
+    
+    // Checks performed
+    if (result.checks && Object.keys(result.checks).length > 0) {
+        html += `
+            <div style="padding: 1rem; background: #f9fafb; border-radius: 6px; margin-bottom: 1rem;">
+                <p style="margin: 0 0 0.5rem 0;"><strong>Checks Performed:</strong></p>
+                <ul style="margin: 0; padding-left: 1.5rem;">
+        `;
+        
+        for (const [check, status] of Object.entries(result.checks)) {
+            const icon = status === 'pass' ? '✓' : (status === 'fail' ? '✕' : '⚠');
+            const color = status === 'pass' ? '#10b981' : (status === 'fail' ? '#ef4444' : '#f59e0b');
+            html += `<li style="color: ${color};">${icon} ${check}</li>`;
+        }
+        
+        html += `
+                </ul>
+            </div>
+        `;
+    }
+    
+    // Decision-specific actions
+    if (decision === 'PAY') {
+        html += `
+            <div style="padding: 1.5rem; background: #f0fdf4; border: 2px solid #10b981; border-radius: 8px; text-align: center;">
+                <p style="margin: 0; font-size: 1.125rem; color: #166534;">
+                    <strong>Payment Approved!</strong>
+                </p>
+                <p style="margin: 0.5rem 0 0 0; color: #166534;">
+                    The payment will be processed automatically.
+                </p>
+            </div>
+        `;
+    } else if (decision === 'HOLD' && result.approval_links) {
+        html += `
+            <div style="padding: 1.5rem; background: #fef3c7; border: 2px solid #f59e0b; border-radius: 8px;">
+                <p style="margin: 0 0 1rem 0; font-size: 1.125rem; color: #92400e;">
+                    <strong>Approval Required</strong>
+                </p>
+                <p style="margin: 0 0 1rem 0; color: #92400e;">
+                    This invoice requires manager approval. Approval links have been generated:
+                </p>
+                <div style="background: white; padding: 1rem; border-radius: 6px; margin-top: 1rem;">
+                    <p style="margin: 0 0 0.5rem 0; font-size: 0.875rem; color: #6b7280;"><strong>Approve Link:</strong></p>
+                    <input type="text" readonly value="${result.approval_links.approve_link}" 
+                           onclick="this.select()" 
+                           style="width: 100%; padding: 0.5rem; font-size: 0.875rem; font-family: monospace; background: #f9fafb;">
+                    <p style="margin: 1rem 0 0.5rem 0; font-size: 0.875rem; color: #6b7280;"><strong>Reject Link:</strong></p>
+                    <input type="text" readonly value="${result.approval_links.reject_link}" 
+                           onclick="this.select()" 
+                           style="width: 100%; padding: 0.5rem; font-size: 0.875rem; font-family: monospace; background: #f9fafb;">
+                </div>
+                <p style="margin: 1rem 0 0 0; font-size: 0.875rem; color: #92400e;">
+                    Send these links to the manager for approval.
+                </p>
+            </div>
+        `;
+    } else if (decision === 'BLOCK') {
+        html += `
+            <div style="padding: 1.5rem; background: #fee2e2; border: 2px solid #ef4444; border-radius: 8px; text-align: center;">
+                <p style="margin: 0; font-size: 1.125rem; color: #991b1b;">
+                    <strong>Payment Blocked</strong>
+                </p>
+                <p style="margin: 0.5rem 0 0 0; color: #991b1b;">
+                    This invoice cannot be processed automatically.
+                </p>
+            </div>
+        `;
+    }
+    
+    resultContent.innerHTML = html;
+}
+</script>
+
+{% endblock %}

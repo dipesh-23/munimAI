@@ -1,0 +1,31 @@
+INVOICE
+
+Sharma Trading Company
+123 Main Road, Mumbai 400001
+GSTIN: 27AABCU9603R1ZM
+
+Invoice No: INV-2024-001
+Date: 2024-01-15
+
+Bill To:
+Gupta General Stores
+456 Market Street
+Mumbai 400002
+
+Description                 Qty    Rate      Amount
+----------------------------------------
+Rice (Premium Quality)      100    50.00    5000.00
+Wheat Flour                  50    40.00    2000.00
+Cooking Oil (5L)             20   150.00    3000.00
+
+                           Subtotal:    10000.00
+                           Tax (5%):      500.00
+                           Total:      10500.00
+
+Payment Details:
+Bank Name: HDFC Bank
+Account Number: 50200012345678
+IFSC Code: HDFC0001234
+UPI ID: sharma.trading@paytm
+
+Terms: Payment due within 30 days

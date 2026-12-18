@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Approval Error - MunimAI</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+            max-width: 500px;
+            width: 100%;
+            padding: 40px;
+            text-align: center;
+        }
+        
+        .icon {
+            width: 80px;
+            height: 80px;
+            margin: 0 auto 20px;
+            background: #fef2f2;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 48px;
+            color: #ef4444;
+        }
+        
+        h1 {
+            color: #1f2937;
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+        
+        .error-message {
+            background: #fef2f2;
+            border-left: 4px solid #ef4444;
+            padding: 16px;
+            border-radius: 4px;
+            margin: 20px 0;
+            text-align: left;
+        }
+        
+        .error-message p {
+            color: #991b1b;
+            font-size: 16px;
+            line-height: 1.5;
+        }
+        
+        .error-code {
+            color: #6b7280;
+            font-size: 14px;
+            margin-top: 8px;
+            font-family: monospace;
+        }
+        
+        .help-text {
+            color: #6b7280;
+            font-size: 14px;
+            line-height: 1.6;
+            margin: 20px 0;
+        }
+        
+        .help-list {
+            text-align: left;
+            margin: 20px 0;
+            padding-left: 20px;
+        }
+        
+        .help-list li {
+            color: #4b5563;
+            margin: 8px 0;
+            line-height: 1.5;
+        }
+        
+        .button {
+            display: inline-block;
+            background: #667eea;
+            color: white;
+            text-decoration: none;
+            padding: 12px 30px;
+            border-radius: 6px;
+            font-weight: 600;
+            transition: background 0.2s;
+            margin-top: 20px;
+        }
+        
+        .button:hover {
+            background: #5568d3;
+        }
+        
+        .contact-info {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #e5e7eb;
+            color: #6b7280;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="icon">⚠</div>
+        
+        <h1>Unable to Process Request</h1>
+        
+        <div class="error-message">
+            <p><strong>Error:</strong> {{ error }}</p>
+            {% if invoice_id %}
+            <p class="error-code">Invoice: {{ invoice_id }}</p>
+            {% endif %}
+        </div>
+        
+        {% if already_used %}
+        <div class="help-text">
+            <p><strong>This approval link has already been used.</strong></p>
+            <p>Payment decisions can only be made once. If you believe this is an error, please contact your administrator.</p>
+        </div>
+        {% else %}
+        <div class="help-text">
+            <p>Common reasons for this error:</p>
+        </div>
+        
+        <ul class="help-list">
+            <li><strong>Link expired:</strong> Approval links are valid for 48 hours only</li>
+            <li><strong>Already used:</strong> This invoice was already approved or rejected</li>
+            <li><strong>Invalid link:</strong> The link may have been modified or corrupted</li>
+            <li><strong>Unauthorized:</strong> You may not have permission to approve this invoice</li>
+        </ul>
+        
+        <div class="help-text">
+            <p>If you need to approve this invoice, please request a new approval link from MunimAI.</p>
+        </div>
+        {% endif %}
+        
+        <a href="http://127.0.0.1:8000/dashboard" class="button">Go to Dashboard</a>
+        
+        <div class="contact-info">
+            <p>Need help? Contact your system administrator</p>
+        </div>
+    </div>
+</body>
+</html>

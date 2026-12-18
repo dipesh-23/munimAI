@@ -1,0 +1,335 @@
+{% extends "base.html" %}
+
+{% block title %}Audit Log - MunimAI{% endblock %}
+
+{% block head %}
+<style>
+    @keyframes slideInLeft {
+        from {
+            opacity: 0;
+            transform: translateX(-30px);
+        }
+        to {
+            opacity: 1;
+            transform: translateX(0);
+        }
+    }
+    
+    @keyframes fadeIn {
+        from { opacity: 0; }
+        to { opacity: 1; }
+    }
+    
+    @keyframes scaleIn {
+        from {
+            opacity: 0;
+            transform: scale(0.95);
+        }
+        to {
+            opacity: 1;
+            transform: scale(1);
+        }
+    }
+    
+    .timeline {
+        position: relative;
+        padding-left: 2rem;
+    }
+    
+    .timeline::before {
+        content: '';
+        position: absolute;
+        left: 0.5rem;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: linear-gradient(180deg, var(--primary-green), transparent);
+    }
+    
+    .timeline-item {
+        position: relative;
+        margin-bottom: 2rem;
+        padding-left: 2rem;
+        animation: slideInLeft 0.5s ease forwards;
+        opacity: 0;
+    }
+    
+    .timeline-item:nth-child(1) { animation-delay: 0.1s; }
+    .timeline-item:nth-child(2) { animation-delay: 0.2s; }
+    .timeline-item:nth-child(3) { animation-delay: 0.3s; }
+    .timeline-item:nth-child(4) { animation-delay: 0.4s; }
+    .timeline-item:nth-child(5) { animation-delay: 0.5s; }
+    
+    .timeline-dot {
+        position: absolute;
+        left: -1.5rem;
+        top: 0.25rem;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 2px solid white;
+        box-shadow: 0 0 0 2px var(--primary-green), 0 0 10px rgba(16, 185, 129, 0.3);
+        animation: pulse 2s ease infinite;
+    }
+    
+    @keyframes pulse {
+        0%, 100% { box-shadow: 0 0 0 2px var(--primary-green), 0 0 10px rgba(16, 185, 129, 0.3); }
+        50% { box-shadow: 0 0 0 4px var(--primary-green), 0 0 20px rgba(16, 185, 129, 0.5); }
+    }
+    
+    .timeline-dot.approved {
+        background: var(--primary-green);
+    }
+    
+    .timeline-dot.discarded {
+        background: #ef4444;
+        box-shadow: 0 0 0 2px #ef4444, 0 0 10px rgba(239, 68, 68, 0.3);
+    }
+    
+    .audit-card {
+        background: white;
+        border: 1px solid var(--border-light);
+        border-radius: 12px;
+        padding: 1.5rem;
+        transition: all 0.3s ease;
+    }
+    
+    .audit-card:hover {
+        box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+        transform: translateY(-2px);
+    }
+    
+    .audit-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: start;
+        margin-bottom: 1rem;
+    }
+    
+    .audit-action {
+        font-weight: 600;
+        color: var(--text-dark);
+        font-size: 1.05rem;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+    }
+    
+    .audit-time {
+        font-size: 0.85rem;
+        color: var(--text-gray);
+    }
+    
+    .audit-details {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 1rem;
+        margin-top: 1rem;
+        padding-top: 1rem;
+        border-top: 1px solid #f3f4f6;
+    }
+    
+    .audit-detail-item {
+        font-size: 0.9rem;
+    }
+    
+    .audit-detail-label {
+        color: var(--text-gray);
+        margin-bottom: 0.25rem;
+    }
+    
+    .audit-detail-value {
+        color: var(--text-dark);
+        font-weight: 500;
+    }
+    
+    .filters-card {
+        background: white;
+        border: 1px solid var(--border-light);
+        border-radius: 12px;
+        padding: 1.5rem;
+        margin-bottom: 2rem;
+    }
+    
+    .filters-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 1rem;
+    }
+    
+    .filter-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+    
+    .filter-label {
+        font-size: 0.9rem;
+        font-weight: 500;
+        color: var(--text-dark);
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Audit Log</h1>
+        <div class="page-subtitle">Security and compliance tracking</div>
+    </div>
+</div>
+
+<div class="filters-card">
+    <div class="filters-grid">
+        <div class="filter-group">
+            <label class="filter-label">Action</label>
+            <select id="actionFilter" onchange="filterLogs()">
+                <option value="">All Actions</option>
+                <option value="approve">Approve</option>
+                <option value="discard">Discard</option>
+            </select>
+        </div>
+        <div class="filter-group">
+            <label class="filter-label">User</label>
+            <select id="userFilter" onchange="filterLogs()">
+                <option value="">All Users</option>
+            </select>
+        </div>
+        <div class="filter-group">
+            <label class="filter-label">Date From</label>
+            <input type="date" id="dateFrom" onchange="filterLogs()">
+        </div>
+        <div class="filter-group">
+            <label class="filter-label">Date To</label>
+            <input type="date" id="dateTo" onchange="filterLogs()">
+        </div>
+    </div>
+</div>
+
+<div class="timeline" id="auditTimeline"></div>
+
+<script>
+let allLogs = [];
+
+async function loadAuditLogs() {
+    try {
+        const res = await fetch('/api/audit-log');
+        const data = await res.json();
+        allLogs = data.logs || [];
+        
+        // Populate user filter
+        const users = [...new Set(allLogs.map(l => l.performed_by))];
+        const userFilter = document.getElementById('userFilter');
+        userFilter.innerHTML = '<option value="">All Users</option>' + 
+            users.map(u => `<option value="${u}">${u}</option>`).join('');
+        
+        renderLogs(allLogs);
+    } catch (err) {
+        console.error('Failed to load audit logs:', err);
+        document.getElementById('auditTimeline').innerHTML = `
+            <div class="card">
+                <div style="padding: 2rem; text-align: center; color: var(--text-gray);">
+                    Failed to load audit logs
+                </div>
+            </div>
+        `;
+    }
+}
+
+function renderLogs(logs) {
+    const timeline = document.getElementById('auditTimeline');
+    
+    if (logs.length === 0) {
+        timeline.innerHTML = `
+            <div class="card">
+                <div style="padding: 3rem; text-align: center; color: var(--text-gray);">
+                    <div style="font-size: 3rem; margin-bottom: 1rem; opacity: 0.3;"><i class="fas fa-lock"></i></div>
+                    <div>No audit logs found</div>
+                </div>
+            </div>
+        `;
+        return;
+    }
+    
+    timeline.innerHTML = logs.map(log => {
+        const date = new Date(log.timestamp);
+        const formattedDate = date.toLocaleDateString('en-IN', { 
+            year: 'numeric', 
+            month: 'short', 
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+        });
+        
+        const isApprove = log.action === 'approve';
+        const icon = isApprove ? '<i class="fas fa-check"></i>' : '<i class="fas fa-times"></i>';
+        const actionText = isApprove ? 'Approved' : 'Discarded';
+        const dotClass = isApprove ? 'approved' : 'discarded';
+        
+        return `
+            <div class="timeline-item">
+                <div class="timeline-dot ${dotClass}"></div>
+                <div class="audit-card">
+                    <div class="audit-header">
+                        <div class="audit-action">
+                            <span>${icon}</span>
+                            ${actionText} Invoice #${log.invoice_no}
+                        </div>
+                        <div class="audit-time">${formattedDate}</div>
+                    </div>
+                    <div class="audit-details">
+                        <div class="audit-detail-item">
+                            <div class="audit-detail-label">Invoice ID</div>
+                            <div class="audit-detail-value">#${log.invoice_id}</div>
+                        </div>
+                        <div class="audit-detail-item">
+                            <div class="audit-detail-label">Performed By</div>
+                            <div class="audit-detail-value">${log.performed_by}</div>
+                        </div>
+                        <div class="audit-detail-item">
+                            <div class="audit-detail-label">Action</div>
+                            <div class="audit-detail-value">
+                                <span class="badge ${isApprove ? 'badge-success' : 'badge-danger'}">
+                                    ${actionText}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function filterLogs() {
+    const actionFilter = document.getElementById('actionFilter').value;
+    const userFilter = document.getElementById('userFilter').value;
+    const dateFrom = document.getElementById('dateFrom').value;
+    const dateTo = document.getElementById('dateTo').value;
+    
+    let filtered = allLogs;
+    
+    if (actionFilter) {
+        filtered = filtered.filter(l => l.action === actionFilter);
+    }
+    
+    if (userFilter) {
+        filtered = filtered.filter(l => l.performed_by === userFilter);
+    }
+    
+    if (dateFrom) {
+        filtered = filtered.filter(l => l.timestamp >= dateFrom);
+    }
+    
+    if (dateTo) {
+        const dateToEnd = dateTo + 'T23:59:59';
+        filtered = filtered.filter(l => l.timestamp <= dateToEnd);
+    }
+    
+    renderLogs(filtered);
+}
+
+// Load on page load
+loadAuditLogs();
+</script>
+{% endblock %}

@@ -1,0 +1,2 @@
+email,password_hash,name,language
+meera@gupta-stores.test,scrypt:32768:8:1$mEF87TGGq1rZ5pYi$66f947eca6620912cfe4af510bfa2e96b23eb4b7b102225938af5eb6ecbbeb35e24b425de1838d23ed872b3c603e4a586a7c81d526efd1a5ea19a704cc724a13,Meera Gupta,en

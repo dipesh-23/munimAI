@@ -1,0 +1,397 @@
+{% extends "base.html" %}
+
+{% block title %}Invoices - MunimAI{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+        <h2>Invoice Management</h2>
+        <a href="/upload-invoice" class="btn">Upload New Invoice</a>
+    </div>
+    
+    <!-- Statistics -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-top: 1.5rem;">
+        <div style="padding: 1rem; background: #f9fafb; border-radius: 6px; border-left: 4px solid #2563eb;">
+            <p style="font-size: 0.875rem; color: #6b7280; margin: 0;">Total Invoices</p>
+            <p style="font-size: 1.5rem; font-weight: bold; margin: 0.5rem 0 0 0;">{{ stats.total }}</p>
+        </div>
+
+        <div style="padding: 1rem; background: #dcfce7; border-radius: 6px; border-left: 4px solid #10b981;">
+            <p style="font-size: 0.875rem; color: #166534; margin: 0;">Done (Paid/Matched)</p>
+            <p style="font-size: 1.5rem; font-weight: bold; margin: 0.5rem 0 0 0;">{{ stats.paid }}</p>
+        </div>
+        <div style="padding: 1rem; background: #fef9c3; border-radius: 6px; border-left: 4px solid #f59e0b;">
+            <p style="font-size: 0.875rem; color: #854d0e; margin: 0;">Flagged (Needs Review)</p>
+            <p style="font-size: 1.5rem; font-weight: bold; margin: 0.5rem 0 0 0;">{{ stats.flagged + stats.held + stats.blocked }}</p>
+        </div>
+        <div style="padding: 1rem; background: #dcfce7; border-radius: 6px; border-left: 4px solid #10b981;">
+            <p style="font-size: 0.875rem; color: #166534; margin: 0;">Done Amount</p>
+            <p style="font-size: 1.25rem; font-weight: bold; margin: 0.5rem 0 0 0; color: #166534;">₹{{ "{:,.2f}".format(stats.paid_amount) }}</p>
+        </div>
+    </div>
+</div>
+
+<!-- Filter tabs -->
+<div class="card">
+    <div style="display: flex; gap: 0.5rem; border-bottom: 2px solid #e5e7eb; margin-bottom: 1rem;">
+        <button onclick="showTab('all')" id="tab-all" class="tab-btn active">All ({{ invoices|length }})</button>
+        <button onclick="showTab('done')" id="tab-done" class="tab-btn">Done ({{ paid|length }})</button>
+        <button onclick="showTab('flagged')" id="tab-flagged" class="tab-btn">Flagged ({{ flagged|length + held|length + blocked|length }})</button>
+    </div>
+
+    <!-- All invoices -->
+    <div id="content-all" class="tab-content">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Supplier</th>
+                    <th>Invoice No</th>
+                    <th>Date</th>
+                    <th>Amount</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for invoice in invoices %}
+                <tr>
+                    <td>{{ invoice.invoice_id }}</td>
+                    <td>{{ invoice.supplier_name }}</td>
+                    <td>{{ invoice.invoice_no }}</td>
+                    <td>{{ invoice.invoice_date }}</td>
+                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>
+                        {% if invoice.decision == 'autopaid' %}
+                            <span style="color: #10b981; font-weight: bold;">DONE</span>
+                        {% elif invoice.decision == 'waiting_for_review' %}
+                            <span style="color: #f59e0b; font-weight: bold;">FLAGGED</span>
+                        {% elif invoice.decision == 'flagged' %}
+                            <span style="color: #f59e0b; font-weight: bold;">FLAGGED</span>
+                        {% elif invoice.decision == 'blocked' %}
+                            <span style="color: #ef4444; font-weight: bold;">FLAGGED</span>
+                        {% else %}
+                            <span style="color: #6b7280;">Processing</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <button onclick="viewInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem;">View</button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Done invoices (autopaid/matched) -->
+    <div id="content-done" class="tab-content" style="display: none;">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Supplier</th>
+                    <th>Invoice No</th>
+                    <th>Amount</th>
+                    <th>Matched Order</th>
+                    <th>Paid At</th>
+                    <th>Transaction ID</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for invoice in paid %}
+                <tr style="background: #f0fdf4;">
+                    <td>{{ invoice.invoice_id }}</td>
+                    <td>{{ invoice.supplier_name }}</td>
+                    <td>{{ invoice.invoice_no }}</td>
+                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>
+                        {% if invoice.matched_order_id %}
+                            <span style="color: #166534; font-weight: 600;">{{ invoice.matched_order_id }}</span>
+                        {% else %}
+                            <span style="color: #6b7280;">-</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ invoice.paid_at[:10] if invoice.paid_at else '-' }}</td>
+                    <td>{{ invoice.transaction_id or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Flagged invoices (held + flagged + blocked) -->
+    <div id="content-flagged" class="tab-content" style="display: none;">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Supplier</th>
+                    <th>Invoice No</th>
+                    <th>Amount</th>
+                    <th>Issue</th>
+                    <th>Reason</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <!-- Flagged (bank mismatch) -->
+                {% for invoice in flagged %}
+                <tr style="background: #fef9c3;">
+                    <td>{{ invoice.invoice_id }}</td>
+                    <td>{{ invoice.supplier_name }}</td>
+                    <td>{{ invoice.invoice_no }}</td>
+                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td><span style="color: #854d0e; font-weight: 600;">Bank Mismatch</span></td>
+                    <td style="color: #991b1b; font-size: 0.9rem;">{{ invoice.reason }}</td>
+                    <td>
+                        <button onclick="confirmFlaggedInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #10b981; color: white; margin-right: 0.5rem;">Confirm</button>
+                        <button onclick="discardInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Discard</button>
+                    </td>
+                </tr>
+                {% endfor %}
+                
+                <!-- Held (waiting for review) -->
+                {% for invoice in held %}
+                <tr style="background: #fef3c7;">
+                    <td>{{ invoice.invoice_id }}</td>
+                    <td>{{ invoice.supplier_name }}</td>
+                    <td>{{ invoice.invoice_no }}</td>
+                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td><span style="color: #92400e; font-weight: 600;">Needs Approval</span></td>
+                    <td style="color: #78350f; font-size: 0.9rem;">{{ invoice.reason }}</td>
+                    <td>
+                        <button onclick="confirmFlaggedInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #10b981; color: white; margin-right: 0.5rem;">Confirm</button>
+                        <button onclick="discardInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Discard</button>
+                    </td>
+                </tr>
+                {% endfor %}
+                
+                <!-- Blocked (duplicates, etc.) -->
+                {% for invoice in blocked %}
+                <tr style="background: #fee2e2;">
+                    <td>{{ invoice.invoice_id }}</td>
+                    <td>{{ invoice.supplier_name }}</td>
+                    <td>{{ invoice.invoice_no }}</td>
+                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td><span style="color: #991b1b; font-weight: 600;">Blocked</span></td>
+                    <td style="color: #991b1b; font-size: 0.9rem;">{{ invoice.reason }}</td>
+                    <td>
+                        <button onclick="viewInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444;">View</button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+</div>
+
+<!-- Password Modal -->
+<div id="passwordModal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">
+    <div style="background: white; padding: 2rem; border-radius: 8px; max-width: 400px; width: 90%; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+        <h3 style="margin-top: 0; color: #1f2937;">Confirm Your Identity</h3>
+        <p style="color: #6b7280; margin-bottom: 1.5rem;">Please enter your password to confirm this action.</p>
+        
+        <input 
+            type="password" 
+            id="confirmPassword" 
+            placeholder="Enter your password" 
+            style="width: 100%; padding: 0.75rem; border: 1px solid #d1d5db; border-radius: 4px; font-size: 1rem; margin-bottom: 1rem;"
+            onkeypress="if(event.key === 'Enter') confirmPasswordAction()"
+        />
+        
+        <div id="passwordError" style="color: #ef4444; margin-bottom: 1rem; display: none; font-size: 0.875rem;"></div>
+        
+        <div style="display: flex; gap: 0.75rem; justify-content: flex-end;">
+            <button onclick="closePasswordModal()" style="padding: 0.5rem 1rem; background: #e5e7eb; color: #374151; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
+            <button onclick="confirmPasswordAction()" id="confirmBtn" style="padding: 0.5rem 1rem; background: #2563eb; color: white; border: none; border-radius: 4px; cursor: pointer;">Confirm</button>
+        </div>
+    </div>
+</div>
+
+<style>
+.tab-btn {
+    padding: 0.75rem 1.5rem;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    font-weight: 500;
+    color: #6b7280;
+    border-bottom: 2px solid transparent;
+    transition: all 0.2s;
+}
+
+.tab-btn:hover {
+    color: #2563eb;
+}
+
+.tab-btn.active {
+    color: #2563eb;
+    border-bottom-color: #2563eb;
+}
+
+#passwordModal[style*="display: flex"] {
+    display: flex !important;
+}
+</style>
+
+<script>
+// Modal state
+let pendingAction = null;
+let pendingInvoiceId = null;
+
+function showTab(tab) {
+    // Hide all tabs
+    document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
+    document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+    
+    // Show selected tab
+    document.getElementById('content-' + tab).style.display = 'block';
+    document.getElementById('tab-' + tab).classList.add('active');
+}
+
+function viewInvoice(invoiceId) {
+    window.location.href = '/invoice/' + invoiceId;
+}
+
+function confirmFlaggedInvoice(invoiceId) {
+    // Show password modal
+    pendingAction = 'confirm';
+    pendingInvoiceId = invoiceId;
+    openPasswordModal('Confirm this flagged invoice and move to Done?');
+}
+
+function discardInvoice(invoiceId) {
+    // Show password modal with warning
+    pendingAction = 'discard';
+    pendingInvoiceId = invoiceId;
+    openPasswordModal(' Discard this invoice permanently? This action cannot be undone.');
+}
+
+function openPasswordModal(message) {
+    const modal = document.getElementById('passwordModal');
+    const errorDiv = document.getElementById('passwordError');
+    const passwordInput = document.getElementById('confirmPassword');
+    
+    // Reset
+    passwordInput.value = '';
+    errorDiv.style.display = 'none';
+    errorDiv.textContent = '';
+    
+    // Show modal
+    modal.style.display = 'flex';
+    
+    // Focus password input
+    setTimeout(() => passwordInput.focus(), 100);
+}
+
+function closePasswordModal() {
+    const modal = document.getElementById('passwordModal');
+    modal.style.display = 'none';
+    pendingAction = null;
+    pendingInvoiceId = null;
+}
+
+async function confirmPasswordAction() {
+    const password = document.getElementById('confirmPassword').value;
+    const errorDiv = document.getElementById('passwordError');
+    const confirmBtn = document.getElementById('confirmBtn');
+    
+    if (!password) {
+        errorDiv.textContent = 'Please enter your password';
+        errorDiv.style.display = 'block';
+        return;
+    }
+    
+    // Disable button during request
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Verifying...';
+    
+    try {
+        if (pendingAction === 'confirm') {
+            await executeConfirm(pendingInvoiceId, password);
+        } else if (pendingAction === 'discard') {
+            await executeDiscard(pendingInvoiceId, password);
+        }
+    } finally {
+        // Re-enable button
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Confirm';
+    }
+}
+
+async function executeConfirm(invoiceId, password) {
+    const errorDiv = document.getElementById('passwordError');
+    
+    try {
+        const res = await fetch(`/api/invoices/${invoiceId}/confirm-flagged`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: password })
+        });
+        
+        const data = await res.json();
+        
+        if (res.ok && data.success) {
+            closePasswordModal();
+            alert('Invoice confirmed and moved to Done!');
+            window.location.reload();
+        } else if (res.status === 401) {
+            // Incorrect password
+            errorDiv.textContent = 'Incorrect password. Please try again.';
+            errorDiv.style.display = 'block';
+            document.getElementById('confirmPassword').value = '';
+            document.getElementById('confirmPassword').focus();
+        } else {
+            errorDiv.textContent = 'Error: ' + (data.error || 'Failed to confirm invoice');
+            errorDiv.style.display = 'block';
+        }
+    } catch (err) {
+        console.error('Confirm error:', err);
+        errorDiv.textContent = 'Network error. Please try again.';
+        errorDiv.style.display = 'block';
+    }
+}
+
+async function executeDiscard(invoiceId, password) {
+    const errorDiv = document.getElementById('passwordError');
+    
+    try {
+        const res = await fetch(`/api/invoices/${invoiceId}/discard`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: password })
+        });
+        
+        const data = await res.json();
+        
+        if (res.ok && data.success) {
+            closePasswordModal();
+            alert('Invoice discarded successfully!');
+            window.location.reload();
+        } else if (res.status === 401) {
+            // Incorrect password
+            errorDiv.textContent = 'Incorrect password. Please try again.';
+            errorDiv.style.display = 'block';
+            document.getElementById('confirmPassword').value = '';
+            document.getElementById('confirmPassword').focus();
+        } else {
+            errorDiv.textContent = 'Error: ' + (data.error || 'Failed to discard invoice');
+            errorDiv.style.display = 'block';
+        }
+    } catch (err) {
+        console.error('Discard error:', err);
+        errorDiv.textContent = 'Network error. Please try again.';
+        errorDiv.style.display = 'block';
+    }
+}
+
+// Close modal on Escape key
+document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') {
+        closePasswordModal();
+    }
+});
+</script>
+
+{% endblock %}

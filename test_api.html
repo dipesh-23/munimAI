@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Duplicate API</title>
+    <style>
+        body { font-family: Arial; padding: 20px; }
+        .result { margin: 10px 0; padding: 10px; background: #f0f0f0; border-radius: 5px; }
+        button { padding: 10px 20px; margin: 5px; cursor: pointer; }
+        pre { background: #333; color: #0f0; padding: 10px; overflow-x: auto; }
+    </style>
+</head>
+<body>
+    <h1>Test Duplicate Metrics API</h1>
+    
+    <button onclick="testDuplicateAPI()">Test /api/metrics/duplicates</button>
+    <button onclick="testInvoicesAPI()">Test /api/invoices</button>
+    
+    <div id="result"></div>
+    
+    <script>
+        async function testDuplicateAPI() {
+            const result = document.getElementById('result');
+            result.innerHTML = '<p>Loading...</p>';
+            
+            try {
+                const response = await fetch('/api/metrics/duplicates');
+                console.log('Status:', response.status);
+                console.log('Headers:', [...response.headers.entries()]);
+                
+                const data = await response.json();
+                console.log('Data:', data);
+                
+                result.innerHTML = `
+                    <div class="result">
+                        <h3>✅ Success</h3>
+                        <p><strong>Status:</strong> ${response.status}</p>
+                        <pre>${JSON.stringify(data, null, 2)}</pre>
+                    </div>
+                `;
+            } catch (error) {
+                console.error('Error:', error);
+                result.innerHTML = `
+                    <div class="result" style="background: #fee;">
+                        <h3>❌ Error</h3>
+                        <p>${error.message}</p>
+                    </div>
+                `;
+            }
+        }
+        
+        async function testInvoicesAPI() {
+            const result = document.getElementById('result');
+            result.innerHTML = '<p>Loading...</p>';
+            
+            try {
+                const response = await fetch('/api/invoices');
+                const data = await response.json();
+                
+                result.innerHTML = `
+                    <div class="result">
+                        <h3>✅ Success</h3>
+                        <p><strong>Status:</strong> ${response.status}</p>
+                        <p><strong>Invoice count:</strong> ${data.invoices ? data.invoices.length : 0}</p>
+                        <pre>${JSON.stringify(data, null, 2)}</pre>
+                    </div>
+                `;
+            } catch (error) {
+                result.innerHTML = `
+                    <div class="result" style="background: #fee;">
+                        <h3>❌ Error</h3>
+                        <p>${error.message}</p>
+                    </div>
+                `;
+            }
+        }
+    </script>
+</body>
+</html>

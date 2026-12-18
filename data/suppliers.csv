@@ -1,0 +1,9 @@
+supplier_id,name,account_no,ifsc,upi_id,status
+SUP001,Sharma Traders,FAKE0000012345,TEST0001234,sharma@okbank,active
+SUP002,Patil Dairy,FAKE0000023456,TEST0001234,patil@okbank,active
+SUP003,Shaikh Packaging,FAKE0000034567,TEST0001235,shaikh@okbank,active
+SUP004,Kumar Groceries,FAKE0000045678,TEST0001236,kumar@okbank,active
+SUP005,Reddy Stationary,FAKE0000056789,TEST0001237,reddy@okbank,active
+SUP006,Singh Electronics,FAKE0000067890,TEST0001238,singh@okbank,active
+SUP007,Desai Beverages,FAKE0000078901,TEST0001239,desai@okbank,active
+SUP008,Mehta Supplies,FAKE0000089012,TEST0001240,,active

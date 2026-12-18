@@ -1,0 +1,343 @@
+{% extends "base.html" %}
+
+{% block title %}Invoice #{{ invoice.invoice_id }} - MunimAI{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
+        <h2>Invoice #{{ invoice.invoice_id }}</h2>
+        <div>
+            <a href="/invoices" class="btn" style="background: #6b7280;">← Back to List</a>
+            {% if not invoice.owner_confirmed %}
+            <a href="/upload-invoice?resume={{ invoice.invoice_id }}" class="btn" style="background: #10b981;">Confirm Invoice</a>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Status Badge -->
+    <div style="margin-bottom: 1.5rem;">
+        {% if invoice.owner_confirmed %}
+            <span style="display: inline-block; padding: 0.5rem 1rem; background: #dcfce7; color: #166534; border-radius: 6px; font-weight: 500;">
+                Confirmed
+            </span>
+        {% else %}
+            <span style="display: inline-block; padding: 0.5rem 1rem; background: #fef3c7; color: #92400e; border-radius: 6px; font-weight: 500;">
+                Pending Confirmation
+            </span>
+        {% endif %}
+
+        {% if invoice.decision %}
+            {% if invoice.decision == 'PAY' %}
+                <span style="display: inline-block; padding: 0.5rem 1rem; background: #dcfce7; color: #166534; border-radius: 6px; font-weight: 500; margin-left: 0.5rem;">
+                    APPROVED FOR PAYMENT
+                </span>
+            {% elif invoice.decision == 'hold' %}
+                <span style="display: inline-block; padding: 0.5rem 1rem; background: #fef3c7; color: #92400e; border-radius: 6px; font-weight: 500; margin-left: 0.5rem;">
+                    ON HOLD
+                </span>
+            {% elif invoice.decision == 'BLOCK' %}
+                <span style="display: inline-block; padding: 0.5rem 1rem; background: #fee2e2; color: #991b1b; border-radius: 6px; font-weight: 500; margin-left: 0.5rem;">
+                    BLOCKED
+                </span>
+            {% endif %}
+        {% endif %}
+
+        {% if invoice.payment_status == 'completed' %}
+            <span style="display: inline-block; padding: 0.5rem 1rem; background: #dcfce7; color: #166534; border-radius: 6px; font-weight: 500; margin-left: 0.5rem;">
+                PAID
+            </span>
+        {% endif %}
+    </div>
+
+    <!-- Invoice Details -->
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-bottom: 2rem;">
+        <div>
+            <h3 style="margin-bottom: 1rem; color: #374151;">Invoice Information</h3>
+            <table style="width: 100%;">
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280; font-weight: 500;">Supplier Name:</td>
+                    <td style="padding: 0.5rem 0; font-weight: 500;">{{ invoice.supplier_name }}</td>
+                </tr>
+                {% if invoice.supplier_id %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Supplier ID:</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.supplier_id }}</td>
+                </tr>
+                {% endif %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Invoice Number:</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_no }}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Invoice Date:</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_date }}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Amount:</td>
+                    <td style="padding: 0.5rem 0; font-size: 1.25rem; font-weight: bold; color: #2563eb;">
+                        ₹{{ "%.2f"|format(invoice.amount) }}
+                    </td>
+                </tr>
+                {% if invoice.language %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Language:</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.language|capitalize }}</td>
+                </tr>
+                {% endif %}
+                {% if invoice.format %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Format:</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.format|upper }}</td>
+                </tr>
+                {% endif %}
+            </table>
+        </div>
+
+        <div>
+            <h3 style="margin-bottom: 1rem; color: #374151;">Payment Details</h3>
+            <table style="width: 100%;">
+                {% if invoice.account_no %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">Bank Account:</td>
+                    <td style="padding: 0.5rem 0; font-family: monospace;">{{ invoice.account_no }}</td>
+                </tr>
+                {% endif %}
+                {% if invoice.ifsc %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">IFSC Code:</td>
+                    <td style="padding: 0.5rem 0; font-family: monospace;">{{ invoice.ifsc }}</td>
+                </tr>
+                {% endif %}
+                {% if invoice.upi_id %}
+                <tr>
+                    <td style="padding: 0.5rem 0; color: #6b7280;">UPI ID:</td>
+                    <td style="padding: 0.5rem 0; font-family: monospace;">{{ invoice.upi_id }}</td>
+                </tr>
+                {% endif %}
+                {% if not invoice.account_no and not invoice.ifsc and not invoice.upi_id %}
+                <tr>
+                    <td colspan="2" style="padding: 0.5rem 0; color: #9ca3af;">
+                        No payment details provided
+                    </td>
+                </tr>
+                {% endif %}
+            </table>
+        </div>
+    </div>
+
+    <!-- Matched Order Section -->
+    {% if invoice.matched_order_id %}
+    <div style="border: 2px solid #10b981; border-radius: 8px; padding: 1.5rem; margin-bottom: 2rem; background: #f0fdf4;">
+        <h3 style="margin: 0 0 1rem 0; color: #166534; display: flex; align-items: center; gap: 0.5rem;">
+            Matched Purchase Order
+        </h3>
+        <div id="matched-order-details" style="color: #374151;">
+            <p style="color: #6b7280; margin: 0;">Loading order details...</p>
+        </div>
+    </div>
+    {% else %}
+    <div style="border: 2px solid #fbbf24; border-radius: 8px; padding: 1.5rem; margin-bottom: 2rem; background: #fffbeb;">
+        <h3 style="margin: 0 0 0.5rem 0; color: #92400e; display: flex; align-items: center; gap: 0.5rem;">
+            No Purchase Order Matched
+        </h3>
+        <p style="color: #78350f; margin: 0.5rem 0 0 0; font-size: 0.95rem;">
+            This invoice has not been matched to any existing purchase order. This may require manual verification.
+        </p>
+        <a href="/orders" class="btn" style="margin-top: 1rem; display: inline-block; background: #f59e0b; text-decoration: none;">
+            View All Orders
+        </a>
+    </div>
+    {% endif %}
+
+    <!-- Timeline -->
+    <div style="border-top: 1px solid #e5e7eb; padding-top: 1.5rem;">
+        <h3 style="margin-bottom: 1rem; color: #374151;">Timeline</h3>
+        
+        <div style="margin-left: 1rem; border-left: 2px solid #e5e7eb; padding-left: 1.5rem;">
+            <div style="margin-bottom: 1.5rem; position: relative;">
+                <div style="position: absolute; left: -1.65rem; top: 0.25rem; width: 0.75rem; height: 0.75rem; background: #2563eb; border-radius: 50%; border: 2px solid white;"></div>
+                <p style="font-weight: 500; color: #374151;">Uploaded</p>
+                <p style="font-size: 0.875rem; color: #6b7280; margin-top: 0.25rem;">
+                    {{ invoice.uploaded_at[:19] if invoice.uploaded_at else 'Unknown' }}
+                </p>
+                {% if invoice.file_name %}
+                <p style="font-size: 0.875rem; color: #9ca3af; margin-top: 0.25rem;">
+                    File: {{ invoice.file_name }}
+                </p>
+                {% endif %}
+            </div>
+
+            {% if invoice.owner_confirmed %}
+            <div style="margin-bottom: 1.5rem; position: relative;">
+                <div style="position: absolute; left: -1.65rem; top: 0.25rem; width: 0.75rem; height: 0.75rem; background: #10b981; border-radius: 50%; border: 2px solid white;"></div>
+                <p style="font-weight: 500; color: #374151;">Confirmed by Owner</p>
+                <p style="font-size: 0.875rem; color: #6b7280; margin-top: 0.25rem;">
+                    {{ invoice.confirmed_at[:19] if invoice.confirmed_at else 'Unknown' }}
+                </p>
+            </div>
+            {% endif %}
+
+            {% if invoice.decision %}
+            <div style="margin-bottom: 1.5rem; position: relative;">
+                <div style="position: absolute; left: -1.65rem; top: 0.25rem; width: 0.75rem; height: 0.75rem; background: {% if invoice.decision == 'autopaid' %}#10b981{% elif invoice.decision == 'waiting_for_review' or invoice.decision == 'flagged' %}#f59e0b{% else %}#ef4444{% endif %}; border-radius: 50%; border: 2px solid white;"></div>
+                <p style="font-weight: 500; color: #374151;">Payment Decision: {{ invoice.decision|upper }}</p>
+                <p style="font-size: 0.875rem; color: #6b7280; margin-top: 0.25rem;">
+                    {{ invoice.decided_at[:19] if invoice.decided_at else 'Unknown' }}
+                </p>
+                {% if invoice.decided_by %}
+                <p style="font-size: 0.875rem; color: #6b7280; margin-top: 0.25rem;">
+                    Rule: {{ invoice.decided_by }}
+                </p>
+                {% endif %}
+                {% if invoice.reason %}
+                <div style="margin-top: 0.75rem; padding: 1rem; background: {% if invoice.decision == 'autopaid' %}#f0fdf4{% elif invoice.decision == 'waiting_for_review' or invoice.decision == 'flagged' %}#fffbeb{% else %}#fee2e2{% endif %}; border-left: 4px solid {% if invoice.decision == 'autopaid' %}#10b981{% elif invoice.decision == 'waiting_for_review' or invoice.decision == 'flagged' %}#f59e0b{% else %}#ef4444{% endif %}; border-radius: 6px;">
+                    <p style="margin: 0 0 0.5rem 0; font-weight: 600; color: {% if invoice.decision == 'autopaid' %}#166534{% elif invoice.decision == 'waiting_for_review' or invoice.decision == 'flagged' %}#92400e{% else %}#991b1b{% endif %}; font-size: 0.875rem;">
+                        <i class="fas fa-info-circle"></i> AI Decision Explanation
+                    </p>
+                    <p style="margin: 0; color: {% if invoice.decision == 'autopaid' %}#166534{% elif invoice.decision == 'waiting_for_review' or invoice.decision == 'flagged' %}#78350f{% else %}#991b1b{% endif %}; line-height: 1.6; white-space: pre-wrap; font-size: 0.875rem;">{{ invoice.reason }}</p>
+                </div>
+                {% endif %}
+                {% if invoice.matched_order_id %}
+                <p style="font-size: 0.875rem; color: #10b981; margin-top: 0.75rem;">
+                    <i class="fas fa-check-circle"></i> Matched Order: {{ invoice.matched_order_id }}
+                </p>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            {% if invoice.payment_status == 'completed' %}
+            <div style="position: relative;">
+                <div style="position: absolute; left: -1.65rem; top: 0.25rem; width: 0.75rem; height: 0.75rem; background: #10b981; border-radius: 50%; border: 2px solid white;"></div>
+                <p style="font-weight: 500; color: #374151;">Payment Completed</p>
+                <p style="font-size: 0.875rem; color: #6b7280; margin-top: 0.25rem;">
+                    {{ invoice.paid_at[:19] if invoice.paid_at else 'Unknown' }}
+                </p>
+                {% if invoice.transaction_id %}
+                <p style="font-size: 0.875rem; font-family: monospace; color: #6b7280; margin-top: 0.25rem;">
+                    Transaction: {{ invoice.transaction_id }}
+                </p>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Decision Checks (if available) -->
+    {% if invoice.checks %}
+    <div style="border-top: 1px solid #e5e7eb; padding-top: 1.5rem; margin-top: 1.5rem;">
+        <h3 style="margin-bottom: 1rem; color: #374151;">Payment Checks</h3>
+        
+        <div style="background: #f9fafb; padding: 1rem; border-radius: 6px;">
+            {% set checks_list = invoice.checks|safe %}
+            {% if checks_list %}
+                <pre style="margin: 0; white-space: pre-wrap; font-size: 0.875rem; color: #374151;">{{ checks_list }}</pre>
+            {% else %}
+                <p style="margin: 0; color: #9ca3af;">No checks recorded</p>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Actions -->
+    <div style="border-top: 1px solid #e5e7eb; padding-top: 1.5rem; margin-top: 1.5rem; display: flex; gap: 1rem;">
+        {% if not invoice.owner_confirmed %}
+        <a href="/upload-invoice?resume={{ invoice.invoice_id }}" class="btn" style="background: #10b981;">
+            Confirm Invoice
+        </a>
+        {% endif %}
+        
+        <a href="/invoices" class="btn" style="background: #6b7280;">
+            Back to List
+        </a>
+        
+        {% if invoice.decision == 'hold' %}
+        <button onclick="alert('Generate approval links feature coming soon!')" class="btn" style="background: #f59e0b;">
+            Generate Approval Links
+        </button>
+        {% endif %}
+    </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+{% if invoice.matched_order_id %}
+<script>
+    // Load matched order details
+    async function loadMatchedOrder() {
+        const orderId = "{{ invoice.matched_order_id }}";
+        
+        try {
+            const res = await fetch('/api/orders');
+            const orders = await res.json();
+            
+            const order = orders.find(o => o.order_id === orderId);
+            
+            if (order) {
+                const container = document.getElementById('matched-order-details');
+                container.innerHTML = `
+                    <table style="width: 100%;">
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600; width: 150px;">Order ID:</td>
+                            <td style="padding: 0.5rem 0; font-weight: 500;">
+                                <a href="/orders" style="color: #2563eb; text-decoration: none;">
+                                    ${order.order_id}
+                                </a>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Supplier:</td>
+                            <td style="padding: 0.5rem 0;">${order.supplier_name}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Item:</td>
+                            <td style="padding: 0.5rem 0;">${order.item}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Quantity:</td>
+                            <td style="padding: 0.5rem 0;">${order.qty}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Unit Price:</td>
+                            <td style="padding: 0.5rem 0;">₹${parseFloat(order.unit_price).toFixed(2)}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Order Total:</td>
+                            <td style="padding: 0.5rem 0; font-size: 1.1rem; font-weight: 600; color: #166534;">
+                                ₹${parseFloat(order.total).toFixed(2)}
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Order Date:</td>
+                            <td style="padding: 0.5rem 0;">${order.order_date}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 0.5rem 0; color: #166534; font-weight: 600;">Due Date:</td>
+                            <td style="padding: 0.5rem 0;">${order.due_date}</td>
+                        </tr>
+                    </table>
+                    
+                    <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #bbf7d0;">
+                        <p style="margin: 0; font-size: 0.9rem; color: #15803d;">
+                            Invoice amount (₹{{ "%.2f"|format(invoice.amount) }}) 
+                            ${Math.abs({{ invoice.amount }} - parseFloat(order.total)) < 1 ? 'matches' : 'is close to'} 
+                            order total (₹${parseFloat(order.total).toFixed(2)})
+                        </p>
+                    </div>
+                `;
+            } else {
+                document.getElementById('matched-order-details').innerHTML = 
+                    '<p style="color: #ef4444; margin: 0;">Order not found</p>';
+            }
+        } catch (err) {
+            console.error('Failed to load order:', err);
+            document.getElementById('matched-order-details').innerHTML = 
+                '<p style="color: #ef4444; margin: 0;">Failed to load order details</p>';
+        }
+    }
+    
+    // Load on page load
+    loadMatchedOrder();
+</script>
+{% endif %}
+{% endblock %}

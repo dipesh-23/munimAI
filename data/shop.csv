@@ -1,0 +1,2 @@
+shop_name,owner_name,weekly_budget,autopay_limit,tolerance_pct,tolerance_abs,confidence_threshold
+Gupta General Stores,Meera Gupta,60000,10000,0.01,50,0.80
