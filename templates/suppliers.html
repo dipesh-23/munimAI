@@ -310,7 +310,7 @@ function renderSuppliers() {
             <div class="supplier-details">
                 <div class="detail-row">
                     <span class="detail-label">Account No</span>
-                    <span class="detail-value">${s.account_no || 'N/A'}</span>
+                    <span class="detail-value">${s.account_masked || 'N/A'}</span>
                 </div>
                 <div class="detail-row">
                     <span class="detail-label">IFSC</span>
@@ -318,7 +318,7 @@ function renderSuppliers() {
                 </div>
                 <div class="detail-row">
                     <span class="detail-label">UPI</span>
-                    <span class="detail-value">${s.upi_id || 'N/A'}</span>
+                    <span class="detail-value">${s.upi_masked || 'N/A'}</span>
                 </div>
             </div>
         </div>
@@ -347,7 +347,7 @@ function filterSuppliers() {
             <div class="supplier-details">
                 <div class="detail-row">
                     <span class="detail-label">Account No</span>
-                    <span class="detail-value">${s.account_no || 'N/A'}</span>
+                    <span class="detail-value">${s.account_masked || 'N/A'}</span>
                 </div>
                 <div class="detail-row">
                     <span class="detail-label">IFSC</span>
@@ -355,7 +355,7 @@ function filterSuppliers() {
                 </div>
                 <div class="detail-row">
                     <span class="detail-label">UPI</span>
-                    <span class="detail-value">${s.upi_id || 'N/A'}</span>
+                    <span class="detail-value">${s.upi_masked || 'N/A'}</span>
                 </div>
             </div>
         </div>
@@ -370,19 +370,49 @@ function showAddModal() {
     document.getElementById('supplierModal').style.display = 'flex';
 }
 
-function editSupplier(id) {
+async function editSupplier(id) {
     const supplier = suppliers.find(s => s.supplier_id === id);
     if (!supplier) return;
     
-    document.getElementById('modalTitle').textContent = 'Edit Supplier';
-    document.getElementById('supplierId').value = supplier.supplier_id;
-    document.getElementById('supplierName').value = supplier.name;
-    document.getElementById('accountNo').value = supplier.account_no;
-    document.getElementById('ifsc').value = supplier.ifsc;
-    document.getElementById('upiId').value = supplier.upi_id || '';
-    document.getElementById('status').value = supplier.status || 'active';
-    document.getElementById('passwordGroup').style.display = 'block';
-    document.getElementById('supplierModal').style.display = 'flex';
+    // Ask for password to view full details
+    const password = prompt('Enter your password to edit supplier details:');
+    if (!password) return;
+    
+    try {
+        // Fetch full supplier details with password verification
+        const res = await fetch(`/api/suppliers/${id}/details`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password })
+        });
+        
+        const data = await res.json();
+        
+        if (!data.success) {
+            alert(data.error || 'Failed to fetch supplier details');
+            return;
+        }
+        
+        const fullSupplier = data.supplier;
+        
+        // Now populate form with full (unmasked) details
+        document.getElementById('modalTitle').textContent = 'Edit Supplier';
+        document.getElementById('supplierId').value = fullSupplier.supplier_id;
+        document.getElementById('supplierName').value = fullSupplier.name;
+        document.getElementById('accountNo').value = fullSupplier.account_no;
+        document.getElementById('ifsc').value = fullSupplier.ifsc;
+        document.getElementById('upiId').value = fullSupplier.upi_id || '';
+        document.getElementById('status').value = fullSupplier.status || 'active';
+        document.getElementById('passwordGroup').style.display = 'block';
+        
+        // Pre-fill password field since user just entered it
+        document.getElementById('password').value = password;
+        
+        document.getElementById('supplierModal').style.display = 'flex';
+    } catch (err) {
+        console.error('Error fetching supplier details:', err);
+        alert('Failed to load supplier details. Please try again.');
+    }
 }
 
 function closeModal() {

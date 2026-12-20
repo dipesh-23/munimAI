@@ -349,6 +349,7 @@ def api_update_weekly_budget():
 
 @app.route("/api/suppliers", methods=["GET"])
 def api_get_suppliers():
+    """Get all suppliers with masked bank details."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
@@ -365,14 +366,64 @@ def api_get_suppliers():
             "supplier_id": row["supplier_id"],
             "name": row["name"],
             "account_masked": mask_account(row["account_no"]),
-            "account_no": row["account_no"],  # Full account for edit form
-            "ifsc": row["ifsc"],
+            "ifsc": row["ifsc"],  # IFSC is public routing code, not sensitive
             "upi_masked": mask_upi(row["upi_id"]) if row["upi_id"] else "",
-            "upi_id": row["upi_id"] or "",
             "status": row["status"],
         })
 
     return jsonify({"success": True, "suppliers": suppliers})
+
+
+@app.route("/api/suppliers/<supplier_id>/details", methods=["POST"])
+def api_get_supplier_details(supplier_id):
+    """
+    Get full supplier details including unmasked bank details.
+    Requires password verification for security.
+    """
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Not logged in"}), 401
+
+    data = request.json
+    password = data.get("password", "")
+
+    if not password:
+        return jsonify({"error": "Password required to view full details"}), 400
+
+    # Verify password
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
+    row = cursor.fetchone()
+
+    if not row or not verify_password(password, row["password_hash"]):
+        conn.close()
+        return jsonify({"error": "Incorrect password"}), 401
+
+    # Get full supplier details
+    cursor.execute("""
+        SELECT supplier_id, name, account_no, ifsc, upi_id, status
+        FROM suppliers
+        WHERE supplier_id = ?
+    """, (supplier_id,))
+    
+    supplier_row = cursor.fetchone()
+    conn.close()
+
+    if not supplier_row:
+        return jsonify({"error": "Supplier not found"}), 404
+
+    return jsonify({
+        "success": True,
+        "supplier": {
+            "supplier_id": supplier_row["supplier_id"],
+            "name": supplier_row["name"],
+            "account_no": supplier_row["account_no"],  # Full account number
+            "ifsc": supplier_row["ifsc"],
+            "upi_id": supplier_row["upi_id"] or "",
+            "status": supplier_row["status"],
+        }
+    })
 
 
 @app.route("/api/suppliers", methods=["POST"])
