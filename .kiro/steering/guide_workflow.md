@@ -21,7 +21,7 @@ The three phases are **Discover** (requirements, user stories, execution plan), 
 3. **Check every stage against the module's checklist** Fix anything that fails before you stop. **Put the list in your stop message itself, every time:** each item, PASS or FAIL, and the quoted line or output that proves it, one check per item. A summary such as "all items PASS" is not enough; the user reviews the quotes.
 4. **Quote only real output.** Never write a test result from memory or expectation. If you no longer have the output, run the command again.
 5. **Don't call anything done until it has run.** Run the module's tests and checkists if any minimally if specified by user(ask about it).
-6. **Keys stay in `.env`.** Never open, print or search `.env`. To check for keys, search only the staged files and print file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"`.
+6. **Keys stay in `.env`.** Never open, print or search `.env`. To check for keys, search only the staged files and print file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"`.
 7. **Use `127.0.0.1`, never `localhost`,** in code, documents and messages.
 8. **Follow the module's prompt exactly,** including library versions. If you believe a pinned version is wrong, check the package index; don't trust memory.
 9. **Write in plain, complete English.** No jargon without a short explanation; the user is learning.

@@ -3,6 +3,7 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response, send_from_directory
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 import json
 import logging
 
@@ -15,12 +16,17 @@ logger = logging.getLogger(__name__)
 
 from src.db import get_connection, init_db, load_all_data
 from src.auth import login, get_session_user, delete_session, verify_password, get_user, hash_password
+from src.dashboard import rupees, shown
+from src.payment_processor import order_matches
 
 # Import RAG functions
 from src.rag import get_policy, search as search_policy, found_rule_ids
 
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
+
+# For templates: {{ value|shown }} and {{ amount|rupees }} write "Not read" for a missing value
+app.jinja_env.filters.update(shown=shown, rupees=rupees)
 
 SHOP_SETTINGS_MISSING = "Shop settings are missing. Restart the app to load them from data/shop.csv."
 
@@ -535,13 +541,16 @@ def api_get_invoices():
     try:
         cursor.execute("""
             SELECT invoice_id, supplier_name, invoice_no, amount, invoice_date, 
-                   decision, matched_order_id, payment_status, paid_at
+                   decision, matched_order_id, payment_status, paid_at, checks
             FROM invoices
             ORDER BY uploaded_at DESC
         """)
         
         rows = cursor.fetchall()
         invoices = [dict(row) for row in rows]
+        for invoice in invoices:
+            # The saved order may be only the closest one, so say whether it fits
+            invoice["order_matches"] = order_matches(invoice.pop("checks"))
         
         return jsonify({
             "success": True,
@@ -804,46 +813,38 @@ def api_edit_order(order_id):
 @app.route("/api/orders/match", methods=["POST"])
 def api_match_invoice_to_order():
     """
-    Match invoice details against existing orders.
-    Used when uploading an invoice to find corresponding purchase orders.
+    Show which purchase order would be chosen for these invoice details.
+    It uses the same function as an upload, and saves nothing.
     """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    from src.order_matcher import find_matching_orders
+    from src.order_matcher import choose_order
+    from src.supplier_matcher import find_matching_suppliers
 
     data = request.json
     supplier_name = data.get("supplier_name", "").strip()
     invoice_amount = data.get("invoice_amount")
     invoice_date = data.get("invoice_date", "").strip()
-    item_description = data.get("item_description", "").strip() or None
     supplier_id = data.get("supplier_id", "").strip() or None
-    threshold = data.get("threshold", 0.6)
 
     if not all([supplier_name, invoice_amount, invoice_date]):
         return jsonify({"error": "supplier_name, invoice_amount, and invoice_date are required"}), 400
 
     try:
         invoice_amount = float(invoice_amount)
-        threshold = float(threshold)
     except (ValueError, TypeError):
-        return jsonify({"error": "Invalid amount or threshold"}), 400
+        return jsonify({"error": "Invalid amount"}), 400
 
-    # Find matching orders
-    matches = find_matching_orders(
-        supplier_name=supplier_name,
-        invoice_amount=invoice_amount,
-        invoice_date=invoice_date,
-        item_description=item_description,
-        supplier_id=supplier_id,
-        threshold=threshold
-    )
+    if not supplier_id:
+        suppliers = find_matching_suppliers(supplier_name)
+        supplier_id = suppliers[0]["supplier_id"] if suppliers else None
 
+    # One order or none. "fits" and "already_billed" say how good the choice is.
     return jsonify({
         "success": True,
-        "matches": matches,
-        "count": len(matches)
+        "order": choose_order(supplier_id, invoice_amount, invoice_date)
     })
 
 
@@ -882,6 +883,30 @@ def api_get_order_invoices(order_id):
         conn.close()
 
 
+def reason_not_to_approve(conn, invoice_id, invoice):
+    """
+    Why the owner cannot approve this bill, or None if they can.
+    
+    Each case would leave a way to pay for the same goods twice: this week's total
+    would be unknown, or no order would close, or the order was billed already.
+    """
+    from src.order_matcher import closed_order_ids
+    
+    amount = invoice["amount"]
+    if amount is None or not 0 < amount < float("inf"):
+        return "This bill has no readable amount, so it cannot be approved. Reject it and upload a clearer copy."
+    
+    on_file = conn.execute("SELECT 1 FROM suppliers WHERE supplier_id = ?", (invoice["supplier_id"],)).fetchone()
+    if not on_file:
+        return "The supplier on this bill is not in your supplier list, so it cannot be approved."
+    
+    order_id = invoice["matched_order_id"]
+    if order_id in closed_order_ids(conn, except_invoice_id=invoice_id):
+        return f"Another accepted invoice has already billed {order_id}, so this bill cannot be approved."
+    
+    return None
+
+
 @app.route("/api/invoices/<int:invoice_id>/confirm-flagged", methods=["POST"])
 def api_confirm_flagged_invoice(invoice_id):
     """
@@ -914,7 +939,7 @@ def api_confirm_flagged_invoice(invoice_id):
         
         # Check if invoice exists and is flagged/held
         cursor.execute("""
-            SELECT decision, supplier_name, invoice_no, amount
+            SELECT decision, supplier_name, invoice_no, amount, supplier_id, matched_order_id
             FROM invoices
             WHERE invoice_id = ?
         """, (invoice_id,))
@@ -928,6 +953,11 @@ def api_confirm_flagged_invoice(invoice_id):
         
         if invoice["decision"] not in ["flagged", "waiting_for_review"]:
             return jsonify({"error": "Invoice is not flagged or held"}), 400
+        
+        refusal = reason_not_to_approve(conn, invoice_id, invoice)
+        if refusal:
+            logger.warning(f"Approval of invoice {invoice_id} refused: {refusal}")
+            return jsonify({"error": refusal}), 400
         
         # Update to autopaid
         cursor.execute("""
@@ -1166,7 +1196,6 @@ def api_chat():
             message=message,
             asker=user,  # Authenticated user
             system_instruction=system_instruction,
-            temperature=0.7,
         )
         
         latency = round(time.time() - start_time, 2)
@@ -1206,7 +1235,12 @@ def api_chat():
 
 @app.route("/api/chat-upload-invoice", methods=["POST"])
 def api_chat_upload_invoice():
-    """Handle invoice upload from chat interface."""
+    """
+    Handle invoice upload from chat interface.
+    
+    The file and a record are kept whatever goes wrong with the reading. The reply
+    never contains the free text on the bill (notes) or the text of an error.
+    """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
@@ -1233,44 +1267,29 @@ def api_chat_upload_invoice():
     # Save uploaded file
     from src.invoice_reader import read_invoice
     from src.supplier_matcher import find_matching_suppliers
+    from src.order_matcher import check_duplicate_invoice
     from src.payment_processor import process_confirmed_invoice
     
     uploads_dir = Path("uploads")
     uploads_dir.mkdir(exist_ok=True)
     
-    # Generate unique filename with timestamp
+    # Generate unique filename. The random part keeps two uploads in the same second apart.
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    safe_filename = f"{timestamp}_{Path(file.filename).name}"
+    safe_filename = f"{timestamp}_{uuid4().hex[:8]}_{Path(file.filename).name}"
     file_path = uploads_dir / safe_filename
     
     try:
         file.save(str(file_path))
         logger.info(f"Saved invoice file from chat: {file_path}")
         
-        # Step 1: Extract invoice data
+        # Step 1: Read the invoice. A record is saved even if the reading failed.
         result = read_invoice(str(file_path))
-        
-        if not result["success"]:
-            # Clean up file on failure
-            file_path.unlink(missing_ok=True)
-            error_msg = "; ".join(result.get("errors", ["Unknown error"]))
-            return jsonify({
-                "error": error_msg,
-                "success": False
-            }), 400
-        
         invoice_id = result["invoice_id"]
-        invoice_data = result["data"]
+        invoice_data = result["data"] or {}
         
         # Step 2: Auto-match supplier (EXACT MATCH ONLY - no fuzzy matching)
-        matching_suppliers = find_matching_suppliers(invoice_data["supplier_name"], threshold=1.0)
-        supplier_id = matching_suppliers[0]["supplier_id"] if matching_suppliers and matching_suppliers[0]["similarity"] >= 1.0 else None
-        
-        # Step 2.5: Auto-match with existing orders (STRICT MODE)
-        from src.order_matcher import find_matching_orders, link_invoice_to_order, check_duplicate_invoice
-        
-        matched_orders = []
-        matched_order_id = None
+        matching_suppliers = find_matching_suppliers(invoice_data.get("supplier_name"), threshold=1.0)
+        supplier_id = matching_suppliers[0]["supplier_id"] if matching_suppliers else None
         
         # Check for duplicates EARLY - reject before processing
         duplicate = None
@@ -1321,9 +1340,9 @@ def api_chat_upload_invoice():
 
 I see this invoice has already been uploaded before:
 
-📄 **Invoice:** {duplicate['invoice_no']}
+📄 **Invoice:** {shown(duplicate['invoice_no'])}
 👤 **Supplier:** {duplicate['supplier_name']}
-💰 **Amount:** ₹{duplicate['amount']:,.2f}
+💰 **Amount:** {rupees(duplicate['amount'])}
 📅 **Previously uploaded:** {duplicate['uploaded_at'][:10]}
 📊 **Status:** {duplicate['decision']}
 
@@ -1337,51 +1356,6 @@ Cannot process duplicate invoices."""
                     "error": "Duplicate invoice"
                 }), 400
         
-        if invoice_data.get("amount"):
-            # Use STRICT matching - must match supplier, amount, AND bank details
-            matched_orders = find_matching_orders(
-                supplier_name=invoice_data["supplier_name"],
-                invoice_amount=float(invoice_data["amount"]),
-                invoice_date=invoice_data["invoice_date"],
-                invoice_account=invoice_data.get("account_no"),
-                invoice_ifsc=invoice_data.get("ifsc"),
-                invoice_upi=invoice_data.get("upi_id"),
-                item_description=None,
-                supplier_id=supplier_id,
-                threshold=0.85,  # Higher threshold for strict matching
-                strict_mode=True  # Must match bank details
-            )
-            
-            # If we have a high-confidence match, link it
-            if matched_orders and matched_orders[0]["similarity"] >= 0.85:
-                matched_order_id = matched_orders[0]["order_id"]
-                link_invoice_to_order(invoice_id, matched_order_id)
-                logger.info(f"Auto-matched invoice {invoice_id} with order {matched_order_id} (similarity: {matched_orders[0]['similarity']})")
-        
-        # Get LLM to describe the invoice
-        from src.gemini_client import call_gemini_vision
-        
-        description_prompt = """You are analyzing an invoice image. Describe what you see in 2-3 sentences.
-Include:
-- What type of document it is
-- Key items or products mentioned
-- The supplier/vendor name
-- The total amount
-
-Keep it conversational and helpful."""
-        
-        try:
-            description_result = call_gemini_vision(
-                image_path=str(file_path),
-                prompt=description_prompt,
-                temperature=0.7,
-                timeout=10
-            )
-            invoice_description = description_result["reply"]
-        except Exception as e:
-            logger.error(f"Failed to get invoice description: {e}")
-            invoice_description = f"Invoice from {invoice_data['supplier_name']} for ₹{invoice_data['amount']}"
-        
         # Step 3: Auto-confirm invoice (since it's from chat)
         conn = get_connection()
         cursor = conn.cursor()
@@ -1390,13 +1364,11 @@ Keep it conversational and helpful."""
             cursor.execute("""
                 UPDATE invoices
                 SET supplier_id = ?,
-                    matched_order_id = ?,
                     owner_confirmed = 1,
                     confirmed_at = ?
                 WHERE invoice_id = ?
             """, (
                 supplier_id,
-                matched_order_id,
                 datetime.utcnow().isoformat(),
                 invoice_id
             ))
@@ -1407,57 +1379,38 @@ Keep it conversational and helpful."""
         finally:
             conn.close()
         
-        # Step 4: Process payment decision
+        # Step 4: Choose the order and decide. The engine decides, and saves both.
         decision_result = process_confirmed_invoice(invoice_id)
         
-        if not decision_result["success"]:
-            logger.error(f"Payment processing failed: {decision_result.get('error')}")
-            # Still return success for extraction, but note the decision error
-            return jsonify({
-                "success": True,
-                "invoice_id": invoice_id,
-                "data": invoice_data,
-                "matched_orders": matched_orders[:3] if matched_orders else [],  # Top 3 matches
-                "matched_order_id": matched_order_id,
-                "decision": None,
-                "decision_error": decision_result.get("error"),
-                "message": "Invoice extracted but payment processing failed"
-            })
-        
-        # Step 5: Return complete result with LLM description
         response = {
             "success": True,
             "invoice_id": invoice_id,
-            "data": invoice_data,
-            "description": invoice_description,
-            "is_duplicate": duplicate is not None,
-            "duplicate_info": {
-                "invoice_id": duplicate["invoice_id"],
-                "invoice_no": duplicate["invoice_no"],
-                "uploaded_at": duplicate["uploaded_at"],
-                "decision": duplicate["decision"]
-            } if duplicate else None,
-            "matched_orders": matched_orders[:3] if matched_orders else [],  # Top 3 matches
-            "matched_order_id": matched_order_id,
+            "data": {field: value for field, value in invoice_data.items() if field != "notes"},
+            "matched_order_id": decision_result["matched_order_id"],
             "decision": decision_result["decision"],
             "decided_by": decision_result["decided_by"],
             "reason": decision_result["reason"],
             "matched_supplier": matching_suppliers[0] if matching_suppliers else None,
+            "problem": result["problem"],
             "message": "Invoice processed successfully"
         }
         
-        # Add approval links if waiting_for_review
-        if decision_result["decision"] == "waiting_for_review" and decision_result.get("approval_links"):
-            response["approval_links"] = decision_result["approval_links"]
+        if result["problem"]:
+            response["message"] = (
+                f"{result['problem']} The file is saved as invoice #{invoice_id}, waiting for your review."
+            )
+        elif not decision_result["success"]:
+            logger.error(f"No decision was made for invoice {invoice_id}")
+            response["message"] = f"The file is saved as invoice #{invoice_id}, but no decision could be made."
         
         return jsonify(response)
         
     except Exception as e:
-        # Clean up file on error
-        file_path.unlink(missing_ok=True)
-        logger.error(f"Invoice upload from chat failed: {e}", exc_info=True)
+        # The file is kept. Only the type of the error is logged, because its text may
+        # contain something from the invoice.
+        logger.error(f"Invoice upload from chat failed: {type(e).__name__}")
         return jsonify({
-            "error": f"Failed to process invoice: {str(e)}",
+            "error": "The invoice could not be processed. The file is kept.",
             "success": False
         }), 500
 
@@ -1530,6 +1483,7 @@ def invoice_detail_page(invoice_id):
             return "Invoice not found", 404
         
         invoice = dict(row)
+        invoice["order_matches"] = order_matches(invoice["checks"])
         return render_template("invoice_detail.html", invoice=invoice)
         
     finally:
@@ -1682,9 +1636,9 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Paid At", "Decision"])
     for p in payments:
         writer.writerow([
-            p.get("invoice_no", ""),
-            p.get("supplier_name", ""),
-            f"Rs {p.get('amount', 0):.2f}",
+            shown(p.get("invoice_no")),
+            shown(p.get("supplier_name")),
+            rupees(p.get("amount"), sign="Rs "),
             p.get("paid_at", "")[:19] if p.get("paid_at") else "",
             p.get("decision", "")
         ])
@@ -1695,9 +1649,9 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Decision", "Reason", "Decided At"])
     for h in held:
         writer.writerow([
-            h.get("invoice_no", ""),
-            h.get("supplier_name", ""),
-            f"Rs {h.get('amount', 0):.2f}",
+            shown(h.get("invoice_no")),
+            shown(h.get("supplier_name")),
+            rupees(h.get("amount"), sign="Rs "),
             h.get("decision", ""),
             h.get("reason", ""),
             h.get("decided_at", "")[:19] if h.get("decided_at") else ""
@@ -1782,9 +1736,9 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, p in enumerate(payments, 2):
-            ws_paid.cell(row, 1, p.get("invoice_no", ""))
-            ws_paid.cell(row, 2, p.get("supplier_name", ""))
-            ws_paid.cell(row, 3, f"Rs {p.get('amount', 0):.2f}")
+            ws_paid.cell(row, 1, shown(p.get("invoice_no")))
+            ws_paid.cell(row, 2, shown(p.get("supplier_name")))
+            ws_paid.cell(row, 3, rupees(p.get("amount"), sign="Rs "))
             ws_paid.cell(row, 4, p.get("paid_at", "")[:19] if p.get("paid_at") else "")
             ws_paid.cell(row, 5, p.get("decision", ""))
         
@@ -1802,9 +1756,9 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, h in enumerate(held, 2):
-            ws_flagged.cell(row, 1, h.get("invoice_no", ""))
-            ws_flagged.cell(row, 2, h.get("supplier_name", ""))
-            ws_flagged.cell(row, 3, f"Rs {h.get('amount', 0):.2f}")
+            ws_flagged.cell(row, 1, shown(h.get("invoice_no")))
+            ws_flagged.cell(row, 2, shown(h.get("supplier_name")))
+            ws_flagged.cell(row, 3, rupees(h.get("amount"), sign="Rs "))
             ws_flagged.cell(row, 4, h.get("decision", ""))
             ws_flagged.cell(row, 5, h.get("reason", ""))
             ws_flagged.cell(row, 6, h.get("decided_at", "")[:19] if h.get("decided_at") else "")
@@ -1926,9 +1880,9 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             paid_data = [['Invoice No', 'Supplier', 'Amount', 'Paid At']]
             for p in payments[:10]:  # Limit to 10 for PDF
                 paid_data.append([
-                    p.get("invoice_no", ""),
-                    p.get("supplier_name", "")[:20],  # Truncate long names
-                    f"Rs {p.get('amount', 0):.2f}",
+                    shown(p.get("invoice_no")),
+                    shown(p.get("supplier_name"))[:20],  # Truncate long names
+                    rupees(p.get("amount"), sign="Rs "),
                     p.get("paid_at", "")[:10] if p.get("paid_at") else ""
                 ])
             
@@ -1952,9 +1906,9 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             flagged_data = [['Invoice No', 'Supplier', 'Amount', 'Reason']]
             for h in held[:10]:  # Limit to 10 for PDF
                 flagged_data.append([
-                    h.get("invoice_no", ""),
-                    h.get("supplier_name", "")[:20],
-                    f"Rs {h.get('amount', 0):.2f}",
+                    shown(h.get("invoice_no")),
+                    shown(h.get("supplier_name"))[:20],
+                    rupees(h.get("amount"), sign="Rs "),
                     h.get("reason", "")[:30] if h.get("reason") else ""
                 ])
             

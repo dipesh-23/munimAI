@@ -512,15 +512,15 @@
             <a href="/invoice/{{ item.invoice_id }}" style="text-decoration: none; color: inherit; display: block;">
                 <div class="invoice-item" style="cursor: pointer; transition: background 0.2s;">
                     <div class="invoice-info">
-                        <div class="invoice-number">{{ item.invoice_no }}</div>
-                        <div class="invoice-supplier">{{ item.supplier_name }}</div>
+                        <div class="invoice-number">{{ item.invoice_no|shown }}</div>
+                        <div class="invoice-supplier">{{ item.supplier_name|shown }}</div>
                         {% if item.reason %}
                         <div style="font-size: 0.75rem; color: #ef4444; margin-top: 0.25rem;">
                             <i class="fas fa-exclamation-circle"></i> {{ item.reason[:50] }}{% if item.reason|length > 50 %}...{% endif %}
                         </div>
                         {% endif %}
                     </div>
-                    <div class="invoice-amount">₹{{ "%.0f"|format(item.amount) }}</div>
+                    <div class="invoice-amount">{{ item.amount|rupees(0) }}</div>
                 </div>
             </a>
             {% endfor %}
@@ -549,7 +549,7 @@
                             {{ item.supplier_name[0] if item.supplier_name else 'U' }}
                         </div>
                         <div class="activity-content">
-                            <div class="activity-name">{{ item.supplier_name or 'Unknown' }}</div>
+                            <div class="activity-name">{{ item.supplier_name|shown }}</div>
                             <div class="activity-action">
                                 {% if item.decision == 'autopaid' %}
                                     <span style="color: #10b981;"><i class="fas fa-check-circle"></i> Paid</span>
@@ -560,7 +560,7 @@
                                 {% else %}
                                     <span>{{ item.decision|capitalize }}</span>
                                 {% endif %}
-                                - {{ item.invoice_no }} - ₹{{ "%.0f"|format(item.amount) }}
+                                - {{ item.invoice_no|shown }} - {{ item.amount|rupees(0) }}
                             </div>
                             <div style="font-size: 0.75rem; color: #9ca3af; margin-top: 0.125rem;">
                                 {{ item.decided_at[:16] if item.decided_at else 'Unknown time' }}
@@ -885,7 +885,7 @@ async function loadDemoStats() {
         
         // Calculate Matching Accuracy with animation
         const totalInvoices = invoices.length;
-        const matchedInvoices = invoices.filter(inv => inv.matched_order_id).length;
+        const matchedInvoices = invoices.filter(inv => inv.order_matches).length;
         const matchingAccuracy = totalInvoices > 0 ? Math.round((matchedInvoices / totalInvoices) * 100) : 100;
         animateValue('matchingAccuracy', 0, matchingAccuracy, 1500, '%');
         

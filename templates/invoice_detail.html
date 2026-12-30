@@ -56,7 +56,7 @@
             <table style="width: 100%;">
                 <tr>
                     <td style="padding: 0.5rem 0; color: #6b7280; font-weight: 500;">Supplier Name:</td>
-                    <td style="padding: 0.5rem 0; font-weight: 500;">{{ invoice.supplier_name }}</td>
+                    <td style="padding: 0.5rem 0; font-weight: 500;">{{ invoice.supplier_name|shown }}</td>
                 </tr>
                 {% if invoice.supplier_id %}
                 <tr>
@@ -66,16 +66,16 @@
                 {% endif %}
                 <tr>
                     <td style="padding: 0.5rem 0; color: #6b7280;">Invoice Number:</td>
-                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_no }}</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_no|shown }}</td>
                 </tr>
                 <tr>
                     <td style="padding: 0.5rem 0; color: #6b7280;">Invoice Date:</td>
-                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_date }}</td>
+                    <td style="padding: 0.5rem 0;">{{ invoice.invoice_date|shown }}</td>
                 </tr>
                 <tr>
                     <td style="padding: 0.5rem 0; color: #6b7280;">Amount:</td>
                     <td style="padding: 0.5rem 0; font-size: 1.25rem; font-weight: bold; color: #2563eb;">
-                        ₹{{ "%.2f"|format(invoice.amount) }}
+                        {{ invoice.amount|rupees }}
                     </td>
                 </tr>
                 {% if invoice.language %}
@@ -125,11 +125,11 @@
         </div>
     </div>
 
-    <!-- Matched Order Section -->
+    <!-- Purchase order section. A held invoice may show only the closest order. -->
     {% if invoice.matched_order_id %}
     <div style="border: 2px solid #10b981; border-radius: 8px; padding: 1.5rem; margin-bottom: 2rem; background: #f0fdf4;">
         <h3 style="margin: 0 0 1rem 0; color: #166534; display: flex; align-items: center; gap: 0.5rem;">
-            Matched Purchase Order
+            {% if invoice.order_matches %}Matched Purchase Order{% else %}Closest order (not matched){% endif %}
         </h3>
         <div id="matched-order-details" style="color: #374151;">
             <p style="color: #6b7280; margin: 0;">Loading order details...</p>
@@ -199,7 +199,7 @@
                 {% endif %}
                 {% if invoice.matched_order_id %}
                 <p style="font-size: 0.875rem; color: #10b981; margin-top: 0.75rem;">
-                    <i class="fas fa-check-circle"></i> Matched Order: {{ invoice.matched_order_id }}
+                    {% if invoice.order_matches %}<i class="fas fa-check-circle"></i> Matched Order:{% else %}Closest order:{% endif %} {{ invoice.matched_order_id }}
                 </p>
                 {% endif %}
             </div>
@@ -319,8 +319,8 @@
                     
                     <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #bbf7d0;">
                         <p style="margin: 0; font-size: 0.9rem; color: #15803d;">
-                            Invoice amount (₹{{ "%.2f"|format(invoice.amount) }}) 
-                            ${Math.abs({{ invoice.amount }} - parseFloat(order.total)) < 1 ? 'matches' : 'is close to'} 
+                            Invoice amount ({{ invoice.amount|rupees }}) 
+                            {{ 'matches' if invoice.order_matches else 'is not matched with' }} 
                             order total (₹${parseFloat(order.total).toFixed(2)})
                         </p>
                     </div>

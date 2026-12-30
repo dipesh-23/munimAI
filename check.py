@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 # The same patterns as the key check in the G.U.I.D.E. workflow.
-KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_")
+KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_")
 
 # Joined from two parts, so that this file does not contain the word itself.
 FORBIDDEN_HOSTNAME = "local" + "host"

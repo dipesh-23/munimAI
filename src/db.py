@@ -3,6 +3,7 @@
 import sqlite3
 import csv
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -27,6 +28,36 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _upgrade_invoices(conn: sqlite3.Connection) -> None:
+    """
+    Add the columns that an older invoices table lacks.
+
+    The database file is copied first. If the copy fails, the error stops the
+    start of the app, and nothing has changed.
+    """
+    present = {row[1] for row in conn.execute("PRAGMA table_info(invoices)")}
+    if not present:
+        return  # a new database: init_db() creates the full table
+
+    missing = [(name, kind) for name, kind in [("confidence", "REAL"), ("notes", "TEXT")] if name not in present]
+    if not missing:
+        return
+
+    file_name = conn.execute("PRAGMA database_list").fetchone()[2]
+    if file_name:  # empty for a database that lives only in memory
+        original = Path(file_name)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        copy = sqlite3.connect(str(original.with_name(f"{original.stem}.backup-{stamp}.db")))
+        try:
+            conn.backup(copy)
+        finally:
+            copy.close()
+
+    for name, kind in missing:
+        conn.execute(f"ALTER TABLE invoices ADD COLUMN {name} {kind}")
+    conn.commit()
+
+
 def init_db(conn: Optional[sqlite3.Connection] = None) -> None:
     """
     Create all tables if they don't exist.
@@ -38,6 +69,7 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> None:
     else:
         should_close = False
 
+    _upgrade_invoices(conn)
     cursor = conn.cursor()
 
     # Shop configuration (one row)
@@ -106,6 +138,8 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> None:
             account_no TEXT,
             ifsc TEXT,
             upi_id TEXT,
+            confidence REAL,
+            notes TEXT,
             owner_confirmed INTEGER DEFAULT 0,
             confirmed_at TEXT,
             decision TEXT,

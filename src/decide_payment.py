@@ -89,7 +89,7 @@ def _bank_text(value: Any) -> str:
     return re.sub(r"\s+", "", _text(value)).upper()
 
 
-def _read_settings(config: Dict[str, Any]) -> Dict[str, Optional[Decimal]]:
+def read_settings(config: Dict[str, Any]) -> Dict[str, Optional[Decimal]]:
     """
     The five limits from the shop row. An impossible value becomes None.
 
@@ -237,7 +237,7 @@ def check_order_match(
     order: Optional[Dict[str, Any]],
     settings: Dict[str, Optional[Decimal]],
 ) -> Dict[str, Any]:
-    """PAY-003: the invoice matches an order from the same supplier, within the tolerance."""
+    """PAY-003: the invoice matches an open order from the same supplier, within the tolerance."""
     rule = "PAY-003"
     if not order:
         return _failed(rule, "no_order", "No matching purchase order.")
@@ -252,11 +252,14 @@ def check_order_match(
 
     allowed = calculate_tolerance(Decimal(total) / 100, settings["tolerance_pct"], settings["tolerance_abs"]) * 100
     difference = abs(amount - total)
+    name = _text(order.get("order_id")) or "the purchase order"
     if difference > allowed:
         return _failed(rule, "amount_mismatch",
-                       f"The amount differs from the order by {_rupees(difference)}. "
+                       f"The amount differs from {name} by {_rupees(difference)}. "
                        f"Up to {_rupees(int(allowed))} is allowed.")
-    return _passed(rule, "The amount matches the purchase order.")
+    if order.get("already_billed"):
+        return _failed(rule, "already_billed", f"Another accepted invoice has already billed {name}.")
+    return _passed(rule, f"The amount matches {name}.")
 
 
 def check_budget(
@@ -350,7 +353,7 @@ def decide_payment(
         ID), reason (a short code, None when Autopaid) and checks (all seven results)
     """
     supplier = supplier or {}
-    settings = _read_settings(config or {})
+    settings = read_settings(config or {})
 
     checks = [
         check_fail_safe(invoice, week_spent, settings, today),

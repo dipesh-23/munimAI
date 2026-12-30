@@ -508,7 +508,12 @@ function addInvoiceResult(data) {
     } else if (decision === 'waiting_for_review' || decision === 'flagged') {
         responseText = 'Invoice needs review. Check the Flagged tab.';
     } else {
-        responseText = 'Invoice processed successfully.';
+        responseText = data.message;
+    }
+    
+    // A fixed sentence from the server that says what could not be read
+    if (data.problem) {
+        responseText = data.message;
     }
     
     if (data.reason) {
@@ -536,19 +541,19 @@ function addInvoiceResult(data) {
         <div class="invoice-grid">
             <div class="invoice-field">
                 <label>Supplier</label>
-                <value>${data.data.supplier_name || 'N/A'}</value>
+                <value>${data.data.supplier_name || 'Not read'}</value>
             </div>
             <div class="invoice-field">
                 <label>Amount</label>
-                <value>₹${parseFloat(data.data.amount || 0).toFixed(2)}</value>
+                <value>${data.data.amount ? '₹' + parseFloat(data.data.amount).toFixed(2) : 'Not read'}</value>
             </div>
             <div class="invoice-field">
                 <label>Invoice No</label>
-                <value>${data.data.invoice_no || 'N/A'}</value>
+                <value>${data.data.invoice_no || 'Not read'}</value>
             </div>
             <div class="invoice-field">
                 <label>Date</label>
-                <value>${data.data.invoice_date || 'N/A'}</value>
+                <value>${data.data.invoice_date || 'Not read'}</value>
             </div>
         </div>
     `;

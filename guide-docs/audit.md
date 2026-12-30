@@ -1218,3 +1218,183 @@ Do not push. Show me the output of git log -1 --stat and git status --short, and
 
 **Done:** Logged this message and updated `guide-docs/guide-state.md` before the commit. Both files were then staged again and the key check was run again. The commit was made only if that check printed nothing.
 **Decision:** Module 1 Finish approved. The `.docx` stays out, the optional pre-commit check will not be built, and nothing is pushed. Module 2 has not started.
+
+## Requirements questions (Module 2), 2026-12-30T19:03:47Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+Copy guide-docs/discover/ and guide-docs/build/ into guide-history/module-1/, then start Module 2 at the Requirements stage with both folders empty. Follow guide-docs/completion-prompt.md, and include these points:
+
+1. Every page and the export must cope with an invoice that has no amount.
+2. A suspended supplier must be reported as suspended, not as unknown.
+3. The 3 sample bills matched to the wrong order must match the right one, with a test for each.
+4. Do not make a live Gemini call until I approve the number of calls.
+
+Ask me your questions, then stop.
+`````
+
+**Done:** Copied `guide-docs/discover/` and `guide-docs/build/` into `guide-history/module-1/`, checked that the copies were identical, and emptied the two folders. Wrote four questions and fifteen assumptions for Module 2. No application code was written and no Gemini call was made.
+**Decision:** Module 2 started at the Requirements stage. The questions are not answered yet.
+
+## Requirements (Module 2), 2026-12-30T21:51:48Z
+
+**user said:** "Use your recommended answers for all four, write requirements.md"
+
+**Done:** Filled in A for all four questions and checked that the answers fit together; they do. Wrote `guide-docs/discover/requirements/requirements.md`. A run in a throwaway database showed that rejecting a paid invoice deletes its record, so its copy is no longer noticed. This is listed as a known gap for Module 3. No application code was written and no Gemini call was made.
+**Decision:** Answers 1A, 2A, 3A and 4A. At most three live Gemini calls are allowed, at the end of the code stage. The requirements are waiting for approval.
+
+## Execution plan (Module 2), 2026-12-30T21:57:16Z
+
+**user said:** "Approved, write the Module 2 execution plan"
+
+**Done:** Read the code this module touches and wrote `guide-docs/discover/plans/execution-plan.md`: 17 steps in two units, the tests, and two extra stops. An offline check with a stand-in showed that the Google library repeats a failed call on its own, so the plan turns that off. No application code was written and no Gemini call was made.
+**Decision:** Module 2 requirements approved. The execution plan is waiting for approval, including the change to one existing test that expects `temperature` to be sent.
+
+## Code generation plan (Module 2), 2026-12-30T22:03:48Z
+
+**user said:** "Approved, write the Module 2 code generation plan"
+
+**Done:** Wrote `guide-docs/build/plans/code-generation-plan.md`. A trial on the sample orders showed a limit in the approved rule: a bill with a wrong amount can be nearer to another order from the same supplier, so approving it can close the wrong order. The plan states this at the top. No application code was written and no Gemini call was made.
+**Decision:** Module 2 execution plan approved, with its four named changes. The code generation plan is waiting for approval.
+
+## Code generation plan approved, tests first (Module 2), 2026-12-30T22:15:36Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I approve the Module 2 code generation plan and the closest-order rule, with three changes. Update the requirements and both plans first.
+
+1. Step 12: an incomplete held record is one with no invoice number, no date OR no amount. None of these counts as an earlier bill unless it was accepted. Apply this everywhere earlier invoices are checked, including PAY-002 if it reads them. Add one test per missing field.
+
+2. A6: approving a bill is also refused (HTTP 400) when it has no supplier on file, because no order would close and a clearer copy could be Autopaid. Test both a missing name and a Hindi-only name. If an approved test conflicts with this, stop and tell me.
+
+3. Put the three live tests in their own new file, tests/test_module2_live.py, which never imports app. I approve this extra file. Run only that file with RUN_LIVE=1, never the whole suite, and show me the exact command before you run it.
+
+Add this to the open gaps for Module 5: two held bills for the same order can both be approved, because approval does not check the order again. In Module 5 the owner must also be able to choose the order.
+
+Now create the three sample bills, write the tests, run them, show me the failures, and stop. Do not write application code yet.
+`````
+
+**Done:** Updated the requirements and both plans with the three changes, and added the two Module 5 points to the open gaps. Checked first that no existing test approves an invoice, so change 2 conflicts with no approved test, and that `PAY-002` reads only the `payments` table, so change 1 applies to `check_duplicate_invoice()` only. The tests come next, and their result is in the next entry.
+**Decision:** Code generation plan approved with three changes. The closest-order rule stays. No application code until the tests are approved.
+
+## Tests written (Module 2), 2026-12-30T22:22:43Z
+
+**user said:** nothing new. This entry holds the result of the message above.
+
+**Done:** Drew the three sample bills and wrote `tests/test_module2.py` (160 tests) and `tests/test_module2_live.py` (3 tests). Offline run of the first file: 131 failed, 29 passed. The live file: 3 skipped. All other tests: 288 passed, 9 skipped. The tests also showed a fault that was not known before: on Windows, a photo that cannot be read crashes the upload with HTTP 500. No application code was written and no Gemini call was made.
+**Decision:** The tests are waiting for approval.
+
+## Tests approved, three additions (Module 2), 2026-12-30T22:40:36Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I approve these tests. Before writing application code, make these additions, update the requirements and plans to match, and show that the new tests fail or already pass:
+
+1. Approval is refused (HTTP 400, row unchanged) when another accepted invoice has already closed the bill's order. This replaces the "two held bills" gap I asked you to leave for Module 5. Test both cases through real uploads:
+   - a bill with no invoice number is held, its clearer copy is Autopaid, then approving the first one is refused
+   - two held bills for the same order: approving the first works, approving the second is refused
+   I accept that a bill held as already_billed can only be rejected until Module 5.
+
+2. Add to the "cannot be reached" test: InvalidArgument, PermissionDenied and NotFound. Add one test where reading response.text raises ValueError (a blocked answer), which gives "The AI reader's answer could not be used." Each keeps one held record and its file, and no raw error text reaches the reply or the log.
+
+3. Add -x to the live command, so that a failed call stops the run.
+
+If any addition conflicts with an approved test, stop and tell me. Otherwise write the Module 2 code and continue to the stop for my Gemini key. Do not make a live call.
+`````
+
+**Done:** Checked that no addition conflicts with an approved test. Updated the requirements and both plans, then added the tests before any application code. The result of the code stage is in the next entry.
+**Decision:** The Module 2 tests are approved, with three additions. The code may be written, up to the stop for the user's key. No live call.
+
+## Code written, stopped for the key (Module 2), 2026-12-30T22:52:01Z
+
+**user said:** nothing new. This entry holds the result of the message above.
+
+**Done:** The tests for the three additions failed before the code was written. Wrote steps 3 to 16 of the code generation plan. Then ran everything offline: 454 passed, 12 skipped, and four PASS lines from `check.py`. `tests/test_module1.py`, `uv.lock` and `pyproject.toml` are the same as in commit `ad61dac`. No approved test was changed. No Gemini call was made.
+**Decision:** Waiting for the user to add a key to `.env` and to approve the three live calls.
+
+## Correction to the entry above (Module 2), 2026-12-30T22:54:00Z
+
+**user said:** nothing new. This entry corrects the one above.
+
+**Done:** The entry above says that no approved test was changed. That is not exact. After the approval, and before any application code, I changed two lines in `tests/test_module2.py`: the helper `told()`, which only builds the text shown when a test fails. The old text was unclear when the app crashed. No check, value or test was changed. To show that the nine tests for the additions still fail without the new code, I ran them again on a copy of commit `ad61dac` outside the project: 9 failed. On the new code: 9 passed.
+**Decision:** None needed. Reported to the user at the stop for the key.
+
+## Code approved so far, live calls approved (Module 2), 2026-12-30T23:01:25Z
+
+**user said:**
+
+`````text
+My key is in .env. I approve the Module 2 code so far, subject to the live results and my browser check. I also approve the live command below, with at most three calls:
+
+RUN_LIVE=1 PYTHONUTF8=1 uv run --frozen pytest tests/test_module2_live.py -v -s -x
+
+Before running it, widen the key check, because new Gemini keys start with "AQ." and the current pattern misses them. Use this pattern everywhere the check is written, including .kiro/steering/guide_workflow.md and guide-docs/completion-prompt.md:
+AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_
+I approve editing those files for this only. Test it on an invented AQ. key outside the project.
+
+Never open or print .env. If a call fails, stop, tell me the error type, and do not try again. If all three finish, show me the full printed output, write the test report, prepare my browser check, and stop. Do not stage or commit.
+`````
+
+**Done:** Widened the key check so that it also finds keys that start with `AQ.`. The pattern was written in six files: `.kiro/steering/guide_workflow.md`, `check.py`, `kit/01-GUIDE-FACTORY-PROMPT.md`, `kit/PROMPT-STANDALONE.md` (three places), `kit/templates/checklist-template.md` and `kit/templates/steering/core-workflow-cr.md`. `guide-docs/completion-prompt.md` names the key check but does not contain the pattern, so it was not changed. The result of the live calls is in the next entry.
+**Decision:** The code is approved so far, subject to the live results and the browser check. At most three live calls, not repeated. Nothing is staged or committed.
+
+## Live calls and browser check prepared (Module 2), 2026-12-30T23:06:48Z
+
+**user said:** nothing new. This entry holds the result of the message above.
+
+**Done:** Ran the approved command once. Three live calls, three passed, in 11.03 seconds. Nothing was repeated. Ran all offline tests and `check.py` again, with the wider key pattern: 454 passed, 12 skipped, four PASS lines. Wrote `guide-docs/build/test-report.md`. Prepared a test database and a start script outside the project. The script turns the key off, so the browser check makes no Gemini call.
+**Decision:** Waiting for the user's browser check. Nothing is staged or committed.
+
+## Finish (Module 2), 2026-12-30T23:19:40Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I did the browser check and it behaved as you described. I approve the Module 2 code. Go to Finish.
+
+Write the Finish entry, update guide-docs/guide-state.md, and stage the files, leaving the .docx out. Run the widened key check, show me the staged list, and stop. Do not commit yet.
+`````
+
+**Done:** Ran everything offline once more before writing this entry:
+
+```text
+$ uv run check.py
+PASS  all Python files compile: 41 files
+PASS  offline tests pass: 454 passed, 12 skipped, 700 warnings in 59.08s
+PASS  no key-like text in project files
+PASS  no forbidden hostname in application code
+```
+
+Module 2 is built as planned. Gemini now reads photos and PDFs, and gives a confidence and any free text. Python cleans every value. An upload that cannot be read stays as a held record with its file. One function chooses the purchase order, and one accepted invoice closes it. The three live calls passed. `uv.lock`, `pyproject.toml` and `tests/test_module1.py` are the same as in commit `ad61dac`. The module's files are staged, together with the Module 1 documents in `guide-history/module-1/`. `.kiro/steering/GUIDE Workflow.docx` is left out, as the user asked. Nothing is committed.
+
+**Left for later modules:** two requests at the same moment can still bill one order twice (Module 3), full account numbers on pages (Module 4), the owner choosing the order (Module 5).
+
+**Optional extra, not built:** a permanent test for keys that start with `AQ.`, because the approved Module 1 test only covers keys that start with `AIza`.
+
+**Decision:** Module 2 code approved after the user's own browser check, which behaved as described. The Finish is waiting for approval, and the commit for the user's message.
+
+## Finish approved (Module 2), start of Module 3, 2026-12-30T23:47:39Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+Log this message in guide-docs/audit.md, stage it again, and rerun the key check. Then commit with this message, and do not push:
+
+Module 2: safe invoice reading and one order-matching rule
+
+Show me git log -1 --stat and git status --short. Then copy guide-docs/discover/ and guide-docs/build/ into guide-history/module-2/ and start Module 3 at the Requirements stage with both folders empty. Follow guide-docs/completion-prompt.md, and include these points:
+
+1. Audit rows can never be changed, so they must never contain full bank details, passwords or the bill's free text. Mask them now. Do not wait for Module 4. Add a test.
+2. The weekly total reads invoices today. Once payment rows exist, each payment must still count only once.
+3. A bill with no invoice number can still be approved. Decide how its payment key and the duplicate rule work.
+4. Two uploads or two approvals at the same moment must never bill one order twice. Enforce this in the database.
+5. Fix the duplicate log that fails because of the wrong variable name.
+
+Module 3 needs no live Gemini calls. Ask me your questions, then stop.
+`````
+
+**Done:** Logged this message before the commit, staged it and ran the key check again. The commit is made only if that check prints nothing. The start of Module 3 is recorded in the next entry, after the commit.
+**Decision:** Module 2 Finish approved. Commit with the message above, without a push. Module 3 starts at the Requirements stage, with five extra points and no live Gemini call.

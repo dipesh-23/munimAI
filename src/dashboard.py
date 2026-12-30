@@ -5,7 +5,20 @@ Pure functions for weekly budget summary and payment log formatting.
 
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from typing import Optional
+from typing import Any, Optional
+
+# What every page and export shows for a value that could not be read
+NOT_READ = "Not read"
+
+
+def shown(value: Any) -> str:
+    """A saved value as text, or "Not read" if it is missing."""
+    return NOT_READ if value is None or str(value).strip() == "" else str(value)
+
+
+def rupees(amount: Optional[float], decimals: int = 2, sign: str = "₹") -> str:
+    """An amount with its sign, such as ₹5400.00, or "Not read" if it is missing."""
+    return NOT_READ if amount is None else f"{sign}{amount:.{decimals}f}"
 
 
 def week_bounds(today: datetime) -> tuple[datetime, datetime]:
@@ -76,6 +89,7 @@ def weekly_summary(payments: list[dict], held: list[dict], config: dict, today: 
         - Pending: decision='HOLD' (held invoices awaiting approval)
         - Remaining: budget - (paid + pending)
         - Over budget: (paid + pending) > budget
+        - An amount that could not be read is left out of every total
     """
     week_start, week_end = week_bounds(today)
     
@@ -86,7 +100,7 @@ def weekly_summary(payments: list[dict], held: list[dict], config: dict, today: 
     for p in payments:
         # Exclude failed payments
         payment_status = p.get("payment_status", "")
-        if payment_status == "failed":
+        if payment_status == "failed" or p.get("amount") is None:
             continue
             
         # Check both old and new decision values
@@ -115,7 +129,7 @@ def weekly_summary(payments: list[dict], held: list[dict], config: dict, today: 
     pending = 0.0
     for h in held:
         decision = h.get("decision")
-        if decision in ["waiting_for_review", "flagged", "blocked", "HOLD"]:
+        if decision in ["waiting_for_review", "flagged", "blocked", "HOLD"] and h.get("amount") is not None:
             pending += float(h.get("amount", 0))
     
     # Calculate remaining and check if over budget
@@ -216,18 +230,18 @@ def log_line(record: dict) -> str:
         'Paid ₹4,200.00 to Sharma Traders for invoice INV-102: matched order PO-17, bank details verified.'
     """
     decision = record.get("decision", "").lower()
-    amount = float(record.get("amount", 0))
-    supplier = record.get("supplier_name", "Unknown Supplier")
-    invoice_no = record.get("invoice_no", "Unknown")
+    supplier = record.get("supplier_name") or f"a supplier ({NOT_READ})"
+    invoice_no = record.get("invoice_no") or f"({NOT_READ})"
     reason = record.get("reason", "")
     checks = record.get("checks", [])
     
     # Format amount with Indian grouping
-    formatted_amount = format_indian_number(amount)
+    amount = record.get("amount")
+    amount_text = f"an amount ({NOT_READ})" if amount is None else f"₹{format_indian_number(float(amount))}"
     
     # Build base sentence
     if decision in ["autopaid", "pay"]:
-        base = f"Paid ₹{formatted_amount} to {supplier} for invoice {invoice_no}"
+        base = f"Paid {amount_text} to {supplier} for invoice {invoice_no}"
         
         # Add why it was paid (key facts)
         details = []
@@ -255,7 +269,7 @@ def log_line(record: dict) -> str:
             return base + "."
     
     elif decision in ["waiting_for_review", "flagged", "hold"]:
-        base = f"Held ₹{formatted_amount} from {supplier} for invoice {invoice_no}"
+        base = f"Held {amount_text} from {supplier} for invoice {invoice_no}"
         
         # Add reason for hold
         if reason:
@@ -264,7 +278,7 @@ def log_line(record: dict) -> str:
             return base + "."
     
     elif decision in ["blocked", "block"]:
-        base = f"Blocked ₹{formatted_amount} from {supplier} for invoice {invoice_no}"
+        base = f"Blocked {amount_text} from {supplier} for invoice {invoice_no}"
         
         # Add reason for block
         if reason:
@@ -274,7 +288,7 @@ def log_line(record: dict) -> str:
     
     else:
         # Unknown decision
-        return f"Invoice {invoice_no} from {supplier} for ₹{formatted_amount}: status {decision}."
+        return f"Invoice {invoice_no} from {supplier} for {amount_text}: status {decision}."
 
 
 def get_recent_payments(limit: int = 50) -> list[dict]:

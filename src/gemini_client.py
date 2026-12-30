@@ -23,6 +23,23 @@ load_dotenv()
 # Configure logging
 logger = logging.getLogger(__name__)
 
+# The only place with the model name. The lite model has the higher free daily limit.
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+class UnusableAnswer(RuntimeError):
+    """Gemini answered, but the answer was blocked or has no text."""
+
+
+def _request_options(timeout: int) -> Dict[str, Any]:
+    """
+    Options for one request.
+
+    The Google library repeats a failed request on its own, without telling us.
+    retry=None switches that off, so one attempt in our own loop is one request.
+    """
+    return {"timeout": timeout, "retry": None}
+
 
 def configure_gemini() -> bool:
     """
@@ -47,7 +64,6 @@ def configure_gemini() -> bool:
 def call_gemini(
     message: str,
     system_instruction: str,
-    temperature: float = 0.7,
     timeout: int = 10,  # Reduced from 30 to 10 seconds
     max_retries: int = 3,
 ) -> Dict[str, Any]:
@@ -57,7 +73,6 @@ def call_gemini(
     Args:
         message: User's message
         system_instruction: System instruction (includes language preference)
-        temperature: 0.0 (deterministic) to 1.0 (creative). Default 0.7 for chat.
         timeout: Timeout in seconds per attempt. Default 10.
         max_retries: Number of retry attempts on 503 errors. Default 3.
     
@@ -78,14 +93,9 @@ def call_gemini(
     if not message or not message.strip():
         raise ValueError("Message cannot be empty")
     
-    # Configure the model (using lite version for higher quota)
     model = genai.GenerativeModel(
-        model_name="gemini-3.5-flash-lite",  # Lite has 1500 requests/day vs 20 for standard
+        model_name=GEMINI_MODEL,
         system_instruction=system_instruction,
-    )
-    
-    generation_config = genai.types.GenerationConfig(
-        temperature=temperature,
     )
     
     # Retry loop
@@ -95,18 +105,16 @@ def call_gemini(
     while attempt < max_retries:
         try:
             logger.info(
-                "Calling Gemini (attempt %d/%d, temp=%.1f, timeout=%ds)",
+                "Calling Gemini (attempt %d/%d, timeout=%ds)",
                 attempt + 1,
                 max_retries,
-                temperature,
                 timeout,
             )
             
             # Make the API call
             response = model.generate_content(
                 message,
-                generation_config=generation_config,
-                request_options={"timeout": timeout},
+                request_options=_request_options(timeout),
             )
             
             # Extract reply - check if response is blocked or has no candidates
@@ -141,7 +149,7 @@ def call_gemini(
             attempt += 1
             if attempt >= max_retries:
                 logger.error("Gemini API unavailable after %d attempts", max_retries)
-                raise RuntimeError("AI service unavailable. Please try again.") from e
+                raise RuntimeError("AI service unavailable. Please try again.") from None
             
             logger.warning(
                 "Gemini returned 503, retrying in %ds (attempt %d/%d)",
@@ -157,7 +165,7 @@ def call_gemini(
             attempt += 1
             if attempt >= max_retries:
                 logger.error("Gemini API timeout after %d attempts", max_retries)
-                raise RuntimeError("AI service timeout. Please try again.") from e
+                raise RuntimeError("AI service timeout. Please try again.") from None
             
             logger.warning(
                 "Gemini timed out, retrying in %ds (attempt %d/%d)",
@@ -170,24 +178,19 @@ def call_gemini(
         
         except AttributeError as e:
             # This often happens when response.text is not accessible
-            logger.error("Gemini response format error: %s", str(e))
-            raise RuntimeError("AI service returned an unexpected response format.") from e
+            logger.error("Gemini response format error: %s", type(e).__name__)
+            raise RuntimeError("AI service returned an unexpected response format.") from None
         
         except google_exceptions.ResourceExhausted as e:
             # 429 quota exceeded - don't retry
-            logger.error("Gemini API quota exceeded: %s", str(e))
-            raise RuntimeError("API quota exceeded. Please try again later (quota resets daily).") from e
+            logger.error("Gemini API quota exceeded: %s", type(e).__name__)
+            raise RuntimeError("API quota exceeded. Please try again later (quota resets daily).") from None
         
         except Exception as e:
-            # Other errors - fail immediately
-            # Redact API key from error message if present
-            error_msg = str(e)
-            api_key = os.getenv("GEMINI_API_KEY", "")
-            if api_key and api_key in error_msg:
-                error_msg = error_msg.replace(api_key, "[REDACTED]")
-            
-            logger.error("Gemini API error: %s", error_msg)
-            raise RuntimeError("AI service error. Please try again.") from e
+            # Other errors - fail immediately. The error text may contain the key or
+            # text from an invoice, so only its type is logged.
+            logger.error("Gemini API error: %s", type(e).__name__)
+            raise RuntimeError("AI service error. Please try again.") from None
     
     # Should never reach here
     raise RuntimeError("AI service unavailable. Please try again.")
@@ -197,7 +200,6 @@ def call_gemini_vision(
     image_path: str,
     prompt: str,
     mime_type: Optional[str] = None,
-    temperature: float = 0.0,
     timeout: int = 10,
     max_retries: int = 2,
 ) -> Dict[str, Any]:
@@ -208,7 +210,6 @@ def call_gemini_vision(
         image_path: Path to image or PDF file
         prompt: Extraction prompt
         mime_type: MIME type (e.g., "image/jpeg", "application/pdf"). Auto-detected if None.
-        temperature: 0.0 (deterministic) for extraction. Default 0.0.
         timeout: Timeout in seconds per attempt. Default 10.
         max_retries: Number of retry attempts. Default 2.
     
@@ -221,9 +222,10 @@ def call_gemini_vision(
         }
     
     Raises:
+        UnusableAnswer: If Gemini answered, but the answer was blocked or has no text
         RuntimeError: If API is not configured or all retries fail
         FileNotFoundError: If image file doesn't exist
-        ValueError: If file format is not supported
+        ValueError: If the file is damaged or its format is not supported
     """
     if not configure_gemini():
         raise RuntimeError("Gemini API is not configured. Check GEMINI_API_KEY.")
@@ -250,47 +252,27 @@ def call_gemini_vision(
     
     # Configure the model
     model = genai.GenerativeModel(
-        model_name="gemini-3.5-flash-lite",
+        model_name=GEMINI_MODEL,
     )
     
     generation_config = genai.types.GenerationConfig(
-        temperature=temperature,
         response_mime_type="application/json",  # Force JSON output
     )
     
-    # Load content based on type
+    # A damaged photo is noticed here, before anything is sent. "with" also closes
+    # the file, because Windows does not allow an open file to be moved or deleted.
     if mime_type.startswith("image"):
-        # Load image with PIL
         if Image is None:
             raise RuntimeError("PIL (Pillow) is not installed")
-        
         try:
-            img = Image.open(file_path)
-            content = [prompt, img]
-            logger.info(f"Loaded image: {img.size}, mode: {img.mode}")
-        except Exception as e:
-            raise ValueError(f"Failed to open image: {e}") from e
+            with Image.open(file_path) as photo:
+                photo.load()
+        except Exception:
+            raise ValueError("The photo is damaged") from None
     
-    elif mime_type == "application/pdf":
-        # Load PDF as bytes
-        try:
-            with open(file_path, "rb") as f:
-                pdf_data = f.read()
-            
-            # For PDF, need to upload as Part
-            pdf_part = genai.types.Part(
-                inline_data=genai.types.Blob(
-                    mime_type=mime_type,
-                    data=pdf_data
-                )
-            )
-            content = [prompt, pdf_part]
-            logger.info(f"Loaded PDF: {len(pdf_data)} bytes")
-        except Exception as e:
-            raise ValueError(f"Failed to read PDF: {e}") from e
-    
-    else:
-        raise ValueError(f"Unsupported MIME type: {mime_type}")
+    # Photos and PDFs are sent the same way: the type and the original bytes.
+    # The pinned library has no types.Part or types.Blob, but it accepts this form.
+    content = [prompt, {"mime_type": mime_type, "data": file_path.read_bytes()}]
     
     # Retry loop
     attempt = 0
@@ -309,11 +291,14 @@ def call_gemini_vision(
             response = model.generate_content(
                 content,
                 generation_config=generation_config,
-                request_options={"timeout": timeout},
+                request_options=_request_options(timeout),
             )
             
-            # Extract response text
-            reply = response.text
+            # The library raises ValueError here when the answer was blocked
+            try:
+                reply = response.text
+            except ValueError:
+                raise UnusableAnswer("Gemini gave no usable answer") from None
             
             # Extract token usage
             usage = response.usage_metadata
@@ -335,12 +320,16 @@ def call_gemini_vision(
                 **tokens,
             }
         
+        except UnusableAnswer:
+            logger.error("Gemini Vision gave no usable answer")
+            raise
+        
         except google_exceptions.ServiceUnavailable as e:
             # 503 - retry with exponential backoff
             attempt += 1
             if attempt >= max_retries:
                 logger.error("Gemini Vision API unavailable after %d attempts", max_retries)
-                raise RuntimeError("AI service unavailable. Please try again later.") from e
+                raise RuntimeError("AI service unavailable. Please try again later.") from None
             
             logger.warning(
                 "Gemini Vision unavailable, retrying in %ds (attempt %d/%d)",
@@ -356,7 +345,7 @@ def call_gemini_vision(
             attempt += 1
             if attempt >= max_retries:
                 logger.error("Gemini Vision API timeout after %d attempts", max_retries)
-                raise RuntimeError("AI service timeout. Please try again.") from e
+                raise RuntimeError("AI service timeout. Please try again.") from None
             
             logger.warning(
                 "Gemini Vision timed out, retrying in %ds (attempt %d/%d)",
@@ -369,18 +358,18 @@ def call_gemini_vision(
         
         except google_exceptions.ResourceExhausted as e:
             # 429 quota exceeded - don't retry
-            logger.error("Gemini Vision API quota exceeded: %s", str(e))
-            raise RuntimeError("API quota exceeded. Please try again later.") from e
+            logger.error("Gemini Vision API quota exceeded: %s", type(e).__name__)
+            raise RuntimeError("API quota exceeded. Please try again later.") from None
         
         except AttributeError as e:
             # Response format error
-            logger.error("Gemini Vision response format error: %s", str(e))
-            raise RuntimeError("AI service returned unexpected response format.") from e
+            logger.error("Gemini Vision response format error: %s", type(e).__name__)
+            raise UnusableAnswer("AI service returned unexpected response format.") from None
         
         except Exception as e:
             # Catch-all
             logger.error("Unexpected error calling Gemini Vision: %s", type(e).__name__)
-            raise RuntimeError(f"AI service error: {type(e).__name__}") from e
+            raise RuntimeError(f"AI service error: {type(e).__name__}") from None
     
     # Should never reach here
     raise RuntimeError("Gemini Vision API call failed after maximum retries")
@@ -394,7 +383,6 @@ if __name__ == "__main__":
         result = call_gemini(
             message="What is 2 + 2?",
             system_instruction="You are a helpful math assistant. Reply in English.",
-            temperature=0.0,
         )
         print(f"Reply: {result['reply']}")
         print(f"Tokens: {result['total_tokens']}")

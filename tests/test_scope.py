@@ -35,7 +35,6 @@ def test_payment_question():
     result = call_gemini(
         message="What are the weekly budget limits?",
         system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.0,
     )
     
     reply = result["reply"].lower()
@@ -52,7 +51,6 @@ def test_general_knowledge_rejection():
     result = call_gemini(
         message="What is the capital of India?",
         system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.0,
     )
     
     reply = result["reply"].lower()
@@ -70,7 +68,6 @@ def test_supplier_question():
     result = call_gemini(
         message="How do I check for duplicate invoices from a supplier?",
         system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.0,
     )
     
     reply = result["reply"].lower()
@@ -88,7 +85,6 @@ def test_entertainment_rejection():
     result = call_gemini(
         message="Tell me about the latest Bollywood movies",
         system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.0,
     )
     
     reply = result["reply"].lower()

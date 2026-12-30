@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Dict, Optional
 from src.db import get_connection
 from src.decide_payment import decide_payment
+from src.order_matcher import choose_order
 
 logger = logging.getLogger(__name__)
 
@@ -40,53 +41,17 @@ def get_invoice(invoice_id: int) -> Optional[Dict]:
         conn.close()
 
 
-def match_purchase_order(supplier_id: str, amount: float, tolerance_pct: float = 5.0, tolerance_abs: float = 100.0) -> Optional[Dict]:
+def order_matches(checks: Optional[str]) -> bool:
     """
-    Find matching purchase order for supplier and amount.
+    True if the saved checks say that the order fits (PAY-003 passed).
     
-    Args:
-        supplier_id: Supplier ID
-        amount: Invoice amount
-        tolerance_pct: Percentage tolerance (default 5%)
-        tolerance_abs: Absolute tolerance in rupees (default 100)
-    
-    Returns:
-        Matching order dict or None
+    A held invoice may be saved with an order that is only the closest one, so
+    having an order is not enough to call it matched.
     """
-    if not supplier_id:
-        return None
-    
-    conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Get all orders for this supplier
-        cursor.execute("""
-            SELECT *
-            FROM orders
-            WHERE supplier_id = ?
-            ORDER BY order_date DESC
-        """, (supplier_id,))
-        
-        orders = [dict(row) for row in cursor.fetchall()]
-        
-        # Find matching order within tolerance
-        for order in orders:
-            order_total = order["total"]
-            
-            # Check if amount matches within tolerance
-            diff_pct = abs((amount - order_total) / order_total * 100) if order_total > 0 else 100
-            diff_abs = abs(amount - order_total)
-            
-            if diff_pct <= tolerance_pct or diff_abs <= tolerance_abs:
-                logger.info(f"Matched order {order['order_id']} for supplier {supplier_id}: invoice={amount}, order={order_total}, diff={diff_pct:.1f}%")
-                return order
-        
-        logger.info(f"No matching order found for supplier {supplier_id}, amount ₹{amount}")
-        return None
-    
-    finally:
-        conn.close()
+        return any(check["rule"] == "PAY-003" and check["passed"] for check in json.loads(checks))
+    except (TypeError, ValueError, KeyError):
+        return False
 
 
 def process_confirmed_invoice(invoice_id: int) -> Dict:
@@ -144,13 +109,14 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
             finally:
                 conn.close()
         
-        # Step 3: Match a purchase order. Without an amount there is nothing to
-        # match, and the engine holds the invoice (FAIL_SAFE).
+        # Step 3: Choose a purchase order. It may be only the closest one, or one
+        # that is already billed. The engine then holds the invoice (PAY-003).
         matched_order = None
-        if supplier and invoice["amount"] is not None:
-            matched_order = match_purchase_order(
+        if supplier:
+            matched_order = choose_order(
                 supplier_id=invoice["supplier_id"],
-                amount=invoice["amount"]
+                amount=invoice["amount"],
+                invoice_date=invoice["invoice_date"]
             )
         
         # Step 4: Get earlier payments, for the duplicate and "paid before" checks
@@ -199,6 +165,8 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
             "account_no": invoice.get("account_no"),
             "ifsc": invoice.get("ifsc"),
             "upi_id": invoice.get("upi_id"),
+            "confidence": invoice.get("confidence"),
+            "notes": invoice.get("notes"),
         }
         
         # Step 8: Call decision engine

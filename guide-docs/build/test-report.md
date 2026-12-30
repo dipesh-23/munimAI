@@ -1,95 +1,144 @@
-# Module 1 test report: decision rules
+# Module 2 test report: reading and matching
 
-Run on 2026-12-30 with Python 3.12.16 and pytest 8.3.4, with no API key. No call was made to Gemini. All output below is copied from the terminal.
+Run on 2026-12-31 (India time) with Python 3.12.16 and pytest 8.3.4. All output below is copied from the terminal.
 
 ## Before and after
 
-| | Before Module 1 | After Module 1 |
+| | Before the code | After |
 |---|---|---|
-| `pytest` | Stopped while loading: `1 error in 13.86s` | `288 passed, 9 skipped, 38 warnings in 49.77s` |
-| All 24 sample orders billed once | 21 Autopaid (measured by the audit) | 0 Autopaid, 24 held |
+| `tests/test_module2.py`, as first approved | 131 failed, 29 passed | All pass |
+| The nine tests for the later additions | `9 failed, 157 deselected in 17.08s` | `9 passed, 157 deselected in 22.33s` |
+| All 24 sample bills | 21 found their own order | 24 find their own order |
 
-## The documented commands
+## The offline checks
+
+They ran with the real key present in `.env`. The tests set an empty key first, so they cannot use it.
 
 ```text
-$ uv run pytest
-platform win32 -- Python 3.12.16, pytest-8.3.4, pluggy-1.7.0
-collected 297 items
-================ 288 passed, 9 skipped, 38 warnings in 49.77s =================
-
 $ uv run check.py
-PASS  all Python files compile: 39 files
-PASS  offline tests pass: 288 passed, 9 skipped, 38 warnings in 42.73s
+PASS  all Python files compile: 41 files
+PASS  offline tests pass: 454 passed, 12 skipped, 700 warnings in 70.55s (0:01:10)
 PASS  no key-like text in project files
 PASS  no forbidden hostname in application code
-exit code: 0
+exit 0
 ```
 
-`test_search_relevance` used to pass about half the time. In ten separate runs it gave `1 passed` ten times.
+`check.py` runs all tests in one go. They also ran in two parts at the same time: `288 passed, 12 skipped in 32.31s` and `166 passed in 37.86s`. The 12 skipped tests are the live ones.
+
+## The three live calls
+
+One run, one try for each bill, three calls in total. Nothing was repeated. `temperature` was not sent.
+
+```text
+$ RUN_LIVE=1 PYTHONUTF8=1 uv run --frozen pytest tests/test_module2_live.py -v -s -x
+collecting ... collected 3 items
+
+tests/test_module2_live.py::test_the_english_pdf_is_read_correctly 
+english_pdf.pdf: tokens 1170, problem: none
+  supplier_name: Sharma Traders
+  invoice_no: ST/2024/0106
+  invoice_date: 2024-01-17
+  amount: 5400.0
+  language: english
+  confidence: 1.0
+  bank details match the supplier record: True
+PASSED
+tests/test_module2_live.py::test_the_hindi_bill_is_read 
+hindi_typed.jpg: tokens 1721, problem: none
+  supplier_name: Patil Dairy
+  invoice_no: पीडी-104
+  invoice_date: 2024-01-15
+  amount: 2500.0
+  language: hindi
+  confidence: 0.95
+  bank details match the supplier record: True
+  supplier_name: same (the bill says Patil Dairy)
+  invoice_no: same (the bill says पीडी-104)
+  invoice_date: same (the bill says 2024-01-15)
+  amount: same (the bill says 2500)
+  language: same (the bill says hindi)
+PASSED
+tests/test_module2_live.py::test_the_marathi_bill_is_read 
+marathi_simple.jpg: tokens 1812, problem: none
+  supplier_name: Kumar Groceries
+  invoice_no: केजी-217
+  invoice_date: 2024-01-24
+  amount: 1100.0
+  language: marathi
+  confidence: 0.95
+  bank details match the supplier record: True
+  supplier_name: same (the bill says Kumar Groceries)
+  invoice_no: same (the bill says केजी-217)
+  invoice_date: same (the bill says 2024-01-24)
+  amount: same (the bill says 1100)
+  language: same (the bill says marathi)
+PASSED
+
+============================= 3 passed in 11.03s ==============================
+```
 
 ## Success criteria
 
 | # | Criterion | Result | Output |
 |---|---|---|---|
-| 1 | `uv run pytest` gives 0 failed and 0 errors, and live tests are skipped | PASS | `288 passed, 9 skipped` |
-| 2 | Budget Rs 1: a matched Rs 12,750 invoice is held by `PAY-004` | PASS | `test_a_budget_of_one_rupee_holds_a_matched_invoice PASSED` |
-| 3 | No order is held by `PAY-003`, even when all else passes | PASS | `test_no_order_is_held_when_everything_else_passes PASSED` |
-| 4 | Saving the auto-pay limit changes no invoice | PASS | `test_saving_the_auto_pay_limit_changes_no_invoice PASSED` |
-| 5 | One test per rule, one per boundary, one per neighbouring pair | PASS | 7 `test_each_rule_decides…`, 6 `test_the_earlier_of_two_neighbouring_rules…`, 16 `test_…_boundary` cases, plus 1 for rounding, all `PASSED` |
+| 1 | A Rs 12,000 Sharma Traders bill links to `PO-001`, not `PO-021` | PASS | `test_the_three_wrong_matches_are_right_after_an_upload[PO-001] PASSED` |
+| 2 | A clean bill from a supplier with history is Autopaid by `AUTO-001` | PASS | `test_a_clean_bill_from_a_supplier_with_history_is_autopaid PASSED` |
+| 3 | Confidence 0.79 is held and 0.80 passes | PASS | `test_low_or_impossible_confidence_is_held[0.79-0.79] PASSED`, `test_confidence_at_the_threshold_passes PASSED` |
+| 4 | `२०२४-०१-२०` and `१२०००` are read as 2024-01-20 and 12000 | PASS | `test_devanagari_digits_are_converted_by_code PASSED` |
+| 5 | The first live call reads one PDF correctly | PASS | `test_the_english_pdf_is_read_correctly`, `PASSED` in the live output above |
 
-## Your four changes
+## Your four points from the start of the module
 
-| Change | Test | Result |
+| Point | Test | Result |
 |---|---|---|
-| 1. Unreadable amounts | `test_an_unreadable_amount_is_held_and_not_left_undecided` (3 cases), `test_the_reader_rejects_not_a_number_and_infinite_amounts` (5 cases) | Passed |
-| 2. Empty and missing bank details | `test_sup008_has_no_upi_…` (3 cases) and 27 engine cases | Passed |
-| 3. `bank_validator.py` | `test_the_functions_that_wrote_full_account_numbers_are_gone`, `test_the_engine_uses_no_ai_database_file_or_clock`, `test_no_full_bank_detail_is_saved_in_a_reason_or_written_to_the_log` | Passed |
-| 4. Only `not_checked` failures | `test_only_not_checked_failures_are_held_by_the_fail_safe` | Passed |
+| 1. Pages and exports cope with no amount | `test_every_page_opens_with_unread_invoices` (13 pages and routes), `test_every_export_works_with_unread_invoices` (3) | Passed |
+| 2. A suspended supplier is reported as suspended | `test_a_suspended_supplier_is_not_called_unknown` (2) | Passed |
+| 3. The three wrong matches | `test_the_three_wrong_matches_are_right_after_an_upload` (`PO-001`, `PO-005`, `PO-014`) | Passed |
+| 4. No live call without approval | Three calls approved, three made | Done |
 
-The Module 1 test file did not change after it was approved: its fingerprint is `e2e6b558e143…` before the engine was written and after the last run.
+## The key check
 
-## The real upload route, with invented readings
-
-This ran in a separate database and folder. `400` means the upload was refused.
+It now also finds keys that start with `AQ.`. Tested outside the project with invented keys:
 
 ```text
-200 KG-1         waiting_for_review PAY-004 over_budget
-200 NT-1         waiting_for_review PAY-001 unknown_supplier
-200 KG-2         waiting_for_review PAY-006 bank_changed
-200 KG-3         waiting_for_review PAY-003 no_order
-400 KG-4         None None None Invalid amount: nan
-400 KG-1         None None None Duplicate invoice
+new pattern finds:
+has_new_key.txt
+has_old_key.txt
+old pattern finds:
+has_old_key.txt
 ```
 
-The dashboard, Invoices, invoice detail, Settings and Audit pages and the CSV export all answered `200` afterwards.
+## The browser rehearsal
+
+I went through the browser check in Chrome, without a window, on a copy of the test database and with no Gemini key active. The last lines it printed:
+
+```text
+confirm #4: Error: This bill has no readable amount, so it cannot be approved. Reject it and upload a clearer copy.
+confirm #3:  | message box: Invoice confirmed and moved to Done!
+JavaScript errors: none
+```
 
 ## Files changed
 
-`git diff --stat` ends with `17 files changed, 508 insertions(+), 1157 deletions(-)`. All 17 are named in the approved plan. New files: `check.py` and `tests/test_module1.py`. `uv.lock` and `pyproject.toml` are unchanged, and `munimai.db` was not created.
+Outside `guide-docs/`, `git diff --stat` ends with `23 files changed, 553 insertions(+), 781 deletions(-)`. Of these files, 17 are in the approved plan. The other six hold the key pattern, which you asked me to change: `check.py`, `.kiro/steering/guide_workflow.md` and four files in `kit/`. `uv.lock`, `pyproject.toml` and `tests/test_module1.py` are the same as in commit `ad61dac`.
+
+After the tests were approved, two lines changed in `tests/test_module2.py`: the helper that builds the text of a failure message. No check changed.
 
 ## At Finish
 
-The user did the browser check by hand: Done (0) and Flagged (1), before and after saving the auto-pay limit.
-
-One approved line changed in `.gitignore`: `build/` is now `/build/`, so Git no longer ignores this folder. `git check-ignore -v guide-docs/build/test-report.md` prints nothing. With `.gitignore` included, `git diff --stat` ended with `18 files changed, 509 insertions(+), 1158 deletions(-)`.
-
-Both commands ran again after that change:
+The user did the browser check by hand, and it behaved as described. The checks ran once more:
 
 ```text
-$ uv run pytest
-================ 288 passed, 9 skipped, 38 warnings in 24.26s =================
-
 $ uv run check.py
-PASS  all Python files compile: 39 files
-PASS  offline tests pass: 288 passed, 9 skipped, 38 warnings in 38.57s
+PASS  all Python files compile: 41 files
+PASS  offline tests pass: 454 passed, 12 skipped, 700 warnings in 59.08s
 PASS  no key-like text in project files
 PASS  no forbidden hostname in application code
-exit code: 0
 ```
 
 ## What this does not prove
 
-- **Real reading.** No test sent an invoice to Gemini.
-- **The right order is chosen.** 3 of the 24 sample bills were held as `amount_mismatch`, because the old matcher picked another order. Module 2 fixes it.
-- **Duplicates are kept.** Upload still refuses and deletes them until Module 3.
-- **The warnings** are about `datetime.utcnow()`, an old way to read the clock that still works. Module 3 changes how times are stored.
+- **Other bills.** Three clean, typed, invented bills were read. No photo from a phone, no handwriting, no crumpled paper. Module 8 measures 24 bills.
+- **Confidence.** Gemini gave 1.0, 0.95 and 0.95. These three bills do not show whether it gives a low value to a bill it reads wrongly.
+- **Two requests at the same moment.** Two uploads or approvals can still bill one order twice. Module 3 closes this.
+- **The right order for a wrong amount.** The bill is held against the closest open order, which can be another order of the same supplier. In Module 5 the owner can choose the order.

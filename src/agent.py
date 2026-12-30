@@ -21,8 +21,7 @@ MAX_AI_CALLS = 4
 def answer(
     message: str,
     asker: str,
-    system_instruction: str,
-    temperature: float = 0.7
+    system_instruction: str
 ) -> Dict[str, Any]:
     """
     Answer a question using the agent with guard and tool access.
@@ -38,7 +37,6 @@ def answer(
         message: User's message
         asker: Authenticated user email
         system_instruction: System instruction for the AI
-        temperature: Temperature for AI responses
     
     Returns:
         {
@@ -104,7 +102,6 @@ def answer(
         result = call_gemini(
             message=message,
             system_instruction=enhanced_instruction,
-            temperature=temperature,
             timeout=10,
             max_retries=2,
         )

@@ -20,6 +20,6 @@ The five section names are fixed: the workflow tells Kiro to check each stage ag
 - [ ] **Must** `uv run check.py`: every line PASS.
 
 ## Finish
-- [ ] **Must** The key check on staged files, printing file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"` finds nothing.
+- [ ] **Must** The key check on staged files, printing file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"` finds nothing.
 - [ ] **Must** `guide-docs/audit.md` starts with the full module prompt, quoted exactly, and has an entry with the student's exact words for every message they sent.
 - [ ] **Must** Every timestamp in `audit.md` came from running `date -u` at the time.

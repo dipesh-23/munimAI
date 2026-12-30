@@ -57,10 +57,10 @@
                 {% for invoice in invoices %}
                 <tr>
                     <td>{{ invoice.invoice_id }}</td>
-                    <td>{{ invoice.supplier_name }}</td>
-                    <td>{{ invoice.invoice_no }}</td>
-                    <td>{{ invoice.invoice_date }}</td>
-                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>{{ invoice.supplier_name|shown }}</td>
+                    <td>{{ invoice.invoice_no|shown }}</td>
+                    <td>{{ invoice.invoice_date|shown }}</td>
+                    <td>{{ invoice.amount|rupees }}</td>
                     <td>
                         {% if invoice.decision == 'autopaid' %}
                             <span style="color: #10b981; font-weight: bold;">DONE</span>
@@ -101,9 +101,9 @@
                 {% for invoice in paid %}
                 <tr style="background: #f0fdf4;">
                     <td>{{ invoice.invoice_id }}</td>
-                    <td>{{ invoice.supplier_name }}</td>
-                    <td>{{ invoice.invoice_no }}</td>
-                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>{{ invoice.supplier_name|shown }}</td>
+                    <td>{{ invoice.invoice_no|shown }}</td>
+                    <td>{{ invoice.amount|rupees }}</td>
                     <td>
                         {% if invoice.matched_order_id %}
                             <span style="color: #166534; font-weight: 600;">{{ invoice.matched_order_id }}</span>
@@ -138,9 +138,9 @@
                 {% for invoice in flagged %}
                 <tr style="background: #fef9c3;">
                     <td>{{ invoice.invoice_id }}</td>
-                    <td>{{ invoice.supplier_name }}</td>
-                    <td>{{ invoice.invoice_no }}</td>
-                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>{{ invoice.supplier_name|shown }}</td>
+                    <td>{{ invoice.invoice_no|shown }}</td>
+                    <td>{{ invoice.amount|rupees }}</td>
                     <td><span style="color: #854d0e; font-weight: 600;">Bank Mismatch</span></td>
                     <td style="color: #991b1b; font-size: 0.9rem;">{{ invoice.reason }}</td>
                     <td>
@@ -154,9 +154,9 @@
                 {% for invoice in held %}
                 <tr style="background: #fef3c7;">
                     <td>{{ invoice.invoice_id }}</td>
-                    <td>{{ invoice.supplier_name }}</td>
-                    <td>{{ invoice.invoice_no }}</td>
-                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>{{ invoice.supplier_name|shown }}</td>
+                    <td>{{ invoice.invoice_no|shown }}</td>
+                    <td>{{ invoice.amount|rupees }}</td>
                     <td><span style="color: #92400e; font-weight: 600;">Needs Approval</span></td>
                     <td style="color: #78350f; font-size: 0.9rem;">{{ invoice.reason }}</td>
                     <td>
@@ -170,9 +170,9 @@
                 {% for invoice in blocked %}
                 <tr style="background: #fee2e2;">
                     <td>{{ invoice.invoice_id }}</td>
-                    <td>{{ invoice.supplier_name }}</td>
-                    <td>{{ invoice.invoice_no }}</td>
-                    <td>₹{{ "%.2f"|format(invoice.amount) }}</td>
+                    <td>{{ invoice.supplier_name|shown }}</td>
+                    <td>{{ invoice.invoice_no|shown }}</td>
+                    <td>{{ invoice.amount|rupees }}</td>
                     <td><span style="color: #991b1b; font-weight: 600;">Blocked</span></td>
                     <td style="color: #991b1b; font-size: 0.9rem;">{{ invoice.reason }}</td>
                     <td>

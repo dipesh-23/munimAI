@@ -273,7 +273,7 @@ function renderLogs(logs) {
                     <div class="audit-header">
                         <div class="audit-action">
                             <span>${icon}</span>
-                            ${actionText} Invoice #${log.invoice_no}
+                            ${actionText} Invoice #${log.invoice_no || 'Not read'}
                         </div>
                         <div class="audit-time">${formattedDate}</div>
                     </div>

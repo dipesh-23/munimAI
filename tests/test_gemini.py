@@ -120,9 +120,9 @@ def test_gemini_timeout_config(invented_key):
     assert fake_model.calls[0]["request_options"]["timeout"] == 15
 
 
-def test_gemini_temperature_config(invented_key):
+def test_gemini_never_sends_temperature(invented_key):
     """
-    The temperature should be passed to the generation config.
+    Module 2, A7: temperature is never sent, so Google's own default is used.
     """
     fake_model = FakeGenerativeModel(responses=["Test"])
     
@@ -130,13 +130,12 @@ def test_gemini_temperature_config(invented_key):
         result = call_gemini(
             message="Test",
             system_instruction="Test",
-            temperature=0.0,
         )
     
-    # Check that temperature was passed
+    # Check that no temperature was passed
     assert len(fake_model.calls) == 1
     gen_config = fake_model.calls[0]["generation_config"]
-    assert gen_config.temperature == 0.0
+    assert getattr(gen_config, "temperature", None) is None
 
 
 def test_gemini_empty_message(invented_key):
@@ -202,7 +201,6 @@ def test_gemini_live_call():
     result = call_gemini(
         message="What is 2 + 2?",
         system_instruction="You are a helpful math assistant. Reply in English.",
-        temperature=0.0,
     )
     
     # Check structure
@@ -239,7 +237,6 @@ def test_gemini_live_hindi():
     result = call_gemini(
         message="MunimAI kya hai?",
         system_instruction="You are MunimAI, an AI payment assistant. Reply in Hindi.",
-        temperature=0.7,
     )
     
     # Check that we got a response

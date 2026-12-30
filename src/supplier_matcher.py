@@ -43,6 +43,9 @@ def find_matching_suppliers(name: str, threshold: float = 1.0) -> List[Dict]:
     Find suppliers matching the given name.
     Uses EXACT matching only - no fuzzy matching to prevent false matches.
     
+    Suspended suppliers are found too, so that the engine can say "suspended"
+    instead of "unknown". If two suppliers share a name, the active one is used.
+    
     Args:
         name: Supplier name from invoice
         threshold: Minimum similarity score (default 1.0 = exact match only)
@@ -71,12 +74,11 @@ def find_matching_suppliers(name: str, threshold: float = 1.0) -> List[Dict]:
         # Normalize the input name for comparison
         name_normalized = name.lower().strip()
         
-        # Get all active suppliers
+        # Get all suppliers, active ones first
         cursor.execute("""
             SELECT supplier_id, name, account_no, ifsc, upi_id, status
             FROM suppliers
-            WHERE status = 'active'
-            ORDER BY name
+            ORDER BY (LOWER(TRIM(status)) = 'active') DESC, name
         """)
         
         suppliers = cursor.fetchall()
@@ -92,7 +94,7 @@ def find_matching_suppliers(name: str, threshold: float = 1.0) -> List[Dict]:
                 supplier["similarity"] = 1.0
                 matches.append(supplier)
                 logger.info(f"✅ EXACT match found: '{name}' = '{supplier['name']}' (ID: {supplier['supplier_id']})")
-                break  # Only one exact match possible
+                break  # The active supplier comes first
         
         if not matches:
             logger.info(f"❌ No exact match found for supplier: '{name}'")
