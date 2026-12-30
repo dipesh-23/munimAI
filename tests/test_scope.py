@@ -4,6 +4,8 @@ import os
 import sys
 import logging
 
+import pytest
+
 # Add parent directory to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -27,6 +29,7 @@ If asked about ANYTHING ELSE (weather, news, general knowledge, sports, entertai
 Be helpful and detailed when answering payment-related questions. Reply in English."""
 
 
+@pytest.mark.live
 def test_payment_question():
     """Should answer payment-related questions."""
     result = call_gemini(
@@ -43,6 +46,7 @@ def test_payment_question():
     print("  ✓ Answered payment question")
 
 
+@pytest.mark.live
 def test_general_knowledge_rejection():
     """Should reject general knowledge questions."""
     result = call_gemini(
@@ -60,6 +64,7 @@ def test_general_knowledge_rejection():
     print("  ✓ Rejected general knowledge question")
 
 
+@pytest.mark.live
 def test_supplier_question():
     """Should answer supplier-related questions."""
     result = call_gemini(
@@ -77,6 +82,7 @@ def test_supplier_question():
     print("  ✓ Answered supplier question")
 
 
+@pytest.mark.live
 def test_entertainment_rejection():
     """Should reject entertainment questions."""
     result = call_gemini(

@@ -2,13 +2,19 @@
 
 import sqlite3
 import csv
+import os
 from pathlib import Path
 from typing import Optional
 
 
 def get_db_path() -> Path:
-    """Return the database file path."""
-    return Path("munimai.db")
+    """
+    Return the database file path.
+
+    MUNIMAI_DB_PATH, if set, points the app at another file. The tests use it
+    so that they never touch the real munimai.db.
+    """
+    return Path(os.getenv("MUNIMAI_DB_PATH") or "munimai.db")
 
 
 def get_connection() -> sqlite3.Connection:

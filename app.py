@@ -22,6 +22,8 @@ from src.rag import get_policy, search as search_policy, found_rule_ids
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
 
+SHOP_SETTINGS_MISSING = "Shop settings are missing. Restart the app to load them from data/shop.csv."
+
 # Initialize database on startup
 init_db()
 load_all_data()
@@ -185,16 +187,7 @@ def api_get_settings():
         if row:
             settings = dict(row)
         else:
-            # Default settings
-            settings = {
-                "shop_name": "Gupta General Stores",
-                "owner_name": "Ramesh Gupta",
-                "weekly_budget": 50000.0,
-                "autopay_limit": 10000.0,
-                "tolerance_pct": 5.0,
-                "tolerance_abs": 100.0,
-                "confidence_threshold": 0.8
-            }
+            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
         
         return jsonify({
             "success": True,
@@ -221,71 +214,21 @@ def api_update_autopay_limit():
     cursor = conn.cursor()
     
     try:
-        # Check if shop config exists
-        cursor.execute("SELECT COUNT(*) FROM shop")
-        exists = cursor.fetchone()[0] > 0
-        
-        if exists:
-            cursor.execute("""
-                UPDATE shop
-                SET autopay_limit = ?
-            """, (autopay_limit,))
-        else:
-            # Insert default config with new limit
-            cursor.execute("""
-                INSERT INTO shop (shop_name, owner_name, weekly_budget, autopay_limit, tolerance_pct, tolerance_abs, confidence_threshold)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("Gupta General Stores", "Ramesh Gupta", 50000.0, autopay_limit, 5.0, 100.0, 0.8))
+        # There is one shop row. If it is missing, say so: never invent the other limits.
+        cursor.execute("UPDATE shop SET autopay_limit = ?", (autopay_limit,))
+        if cursor.rowcount == 0:
+            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
         
         conn.commit()
         
         logger.info(f"Autopay limit updated to ₹{autopay_limit} by {user}")
         
-        # Now check for flagged invoices that can be auto-approved with new limit
-        cursor.execute("""
-            SELECT invoice_id, amount, decision, reason, matched_order_id
-            FROM invoices
-            WHERE (decision = 'waiting_for_review' OR decision = 'flagged')
-            AND matched_order_id IS NOT NULL
-            AND amount <= ?
-        """, (autopay_limit,))
-        
-        eligible_invoices = cursor.fetchall()
-        moved_count = 0
-        
-        for invoice in eligible_invoices:
-            inv_id = invoice["invoice_id"]
-            inv_amount = invoice["amount"]
-            inv_reason = invoice["reason"] or ""
-            
-            # Only move if flagged due to amount/autopay limit (not bank issues)
-            if "over_limit" in inv_reason.lower() or "autopay" in inv_reason.lower() or "amount" in inv_reason.lower():
-                # Move to Done
-                cursor.execute("""
-                    UPDATE invoices
-                    SET decision = 'autopaid',
-                        decided_by = 'autopay_limit_increased',
-                        reason = ?,
-                        decided_at = ?,
-                        payment_status = 'completed',
-                        paid_at = ?
-                    WHERE invoice_id = ?
-                """, (
-                    f"Auto-approved after limit increased to ₹{autopay_limit:,.0f}. Amount: ₹{inv_amount:,.0f}",
-                    datetime.utcnow().isoformat(),
-                    datetime.utcnow().isoformat(),
-                    inv_id
-                ))
-                moved_count += 1
-                logger.info(f"Auto-approved invoice {inv_id} (₹{inv_amount}) after limit increase")
-        
-        conn.commit()
-        
+        # Saving a limit never changes an invoice. Only decide_payment() decides,
+        # and only the owner approves an invoice that is held.
         return jsonify({
             "success": True,
             "autopay_limit": autopay_limit,
-            "invoices_moved": moved_count,
-            "message": f"Limit updated. {moved_count} invoice(s) auto-approved." if moved_count > 0 else "Limit updated."
+            "message": "Limit saved. Invoices that are already held stay held until you approve them."
         })
     
     except Exception as e:
@@ -313,21 +256,10 @@ def api_update_weekly_budget():
     cursor = conn.cursor()
     
     try:
-        # Check if shop config exists
-        cursor.execute("SELECT COUNT(*) FROM shop")
-        exists = cursor.fetchone()[0] > 0
-        
-        if exists:
-            cursor.execute("""
-                UPDATE shop
-                SET weekly_budget = ?
-            """, (weekly_budget,))
-        else:
-            # Insert default config with new budget
-            cursor.execute("""
-                INSERT INTO shop (shop_name, owner_name, weekly_budget, autopay_limit, tolerance_pct, tolerance_abs, confidence_threshold)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("Gupta General Stores", "Ramesh Gupta", weekly_budget, 10000.0, 5.0, 100.0, 0.8))
+        # There is one shop row. If it is missing, say so: never invent the other limits.
+        cursor.execute("UPDATE shop SET weekly_budget = ?", (weekly_budget,))
+        if cursor.rowcount == 0:
+            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
         
         conn.commit()
         
@@ -1654,7 +1586,7 @@ def dashboard():
     config_row = cursor.fetchone()
     conn.close()
     
-    config = dict(config_row) if config_row else {"weekly_budget": 10000.0}
+    config = dict(config_row) if config_row else {}
     
     # Calculate weekly summary
     summary = weekly_summary(this_week_payments, held_invoices, config, today)
@@ -1711,7 +1643,7 @@ def api_export_dashboard():
     config_row = cursor.fetchone()
     conn.close()
     
-    config = dict(config_row) if config_row else {"weekly_budget": 10000.0}
+    config = dict(config_row) if config_row else {}
     summary = weekly_summary(this_week_payments, held_invoices, config, today)
     
     # Export based on format

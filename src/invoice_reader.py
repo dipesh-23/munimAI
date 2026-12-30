@@ -4,6 +4,7 @@ Uses Gemini Vision API to extract structured data from invoice images/PDFs.
 """
 
 import json
+import math
 import logging
 from datetime import datetime
 from typing import Dict, Optional, Tuple, List
@@ -129,7 +130,9 @@ def validate_extraction(data: dict) -> Tuple[bool, List[str]]:
     # Validate amount is a number
     if "amount" in data and data["amount"] is not None:
         try:
-            float(data["amount"])
+            # float() also accepts "NaN" (not a number) and "Infinity"
+            if not math.isfinite(float(data["amount"])):
+                raise ValueError("not a finite number")
         except (ValueError, TypeError):
             errors.append(f"Invalid amount: {data['amount']}")
     

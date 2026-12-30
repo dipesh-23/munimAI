@@ -2,6 +2,7 @@
 
 import re
 import json
+import hashlib
 import logging
 from pathlib import Path
 from typing import List, Tuple, Optional
@@ -61,15 +62,20 @@ def embed_text(text: str, use_fake: bool = False) -> np.ndarray:
     
     Args:
         text: Text to embed
-        use_fake: If True, return a fake random embedding (for tests)
+        use_fake: If True, return a stand-in vector made from word counts (for tests)
     
     Returns:
         Numpy array of embedding (768 dimensions for text-embedding-004)
     """
     if use_fake:
-        # Fake embedding for tests (consistent hash-based)
-        np.random.seed(hash(text) % (2**32))
-        return np.random.rand(768).astype(np.float32)
+        # Stand-in for tests: count each word in one of 768 fixed positions.
+        # SHA-256 picks the position, because Python's own hash() of a text
+        # changes every time Python starts.
+        vector = np.zeros(768, dtype=np.float32)
+        for word in re.findall(r"\w+", text.lower()):
+            digest = hashlib.sha256(word.encode("utf-8")).hexdigest()
+            vector[int(digest, 16) % 768] += 1
+        return vector
     
     if genai is None:
         raise RuntimeError("google-generativeai not installed")

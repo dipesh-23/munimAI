@@ -20,10 +20,10 @@ def test_supplier_edit_requires_password(temp_db):
     from src.auth import verify_password
     
     # Correct password
-    assert verify_password(password_hash, "demo123")
+    assert verify_password("demo123", password_hash)
     
     # Wrong password
-    assert not verify_password(password_hash, "wrong")
+    assert not verify_password("wrong", password_hash)
 
 
 def test_audit_log_written(temp_db):

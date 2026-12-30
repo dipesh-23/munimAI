@@ -3,12 +3,12 @@ Payment processor for invoices (Phase 3).
 Integrates confirmed invoices with the payment decision engine.
 """
 
+import json
 import logging
 from datetime import datetime
 from typing import Dict, Optional
 from src.db import get_connection
 from src.decide_payment import decide_payment
-from src.bank_validator import validate_bank_details, flag_invoice_mismatch
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
             "decision": "autopaid" | "waiting_for_review" | "blocked",
             "decided_by": str,
             "reason": str,
-            "checks": dict,
+            "checks": list of the seven saved checks,
             "matched_order_id": str or None,
             "approval_links": dict or None (if waiting_for_review),
             "error": str (if failed)
@@ -113,7 +113,7 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
         "decision": None,
         "decided_by": None,
         "reason": None,
-        "checks": {},
+        "checks": [],
         "matched_order_id": None,
         "approval_links": None,
         "error": None
@@ -131,123 +131,64 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
             result["error"] = "Invoice not confirmed by owner"
             return result
         
-        # Step 2: Check if supplier exists in database
-        # If supplier doesn't exist, we can't validate bank details or match orders
+        # Step 2: Find the supplier. An unknown supplier stays None, and the
+        # engine holds the invoice (PAY-001).
         supplier = None
-        supplier_exists = False
-        
         if invoice.get("supplier_id"):
             conn = get_connection()
-            cursor = conn.cursor()
             try:
-                cursor.execute("""
-                    SELECT *
-                    FROM suppliers
-                    WHERE supplier_id = ?
-                """, (invoice["supplier_id"],))
-                row = cursor.fetchone()
+                row = conn.execute(
+                    "SELECT * FROM suppliers WHERE supplier_id = ?", (invoice["supplier_id"],)
+                ).fetchone()
                 supplier = dict(row) if row else None
-                supplier_exists = supplier is not None
             finally:
                 conn.close()
         
-        # If supplier doesn't exist, flag for review
-        if not supplier_exists:
-            logger.info(f"Invoice {invoice_id} from new/unknown supplier: {invoice['supplier_name']}")
-            
-            conn = get_connection()
-            cursor = conn.cursor()
-            try:
-                cursor.execute("""
-                    UPDATE invoices
-                    SET decision = 'waiting_for_review',
-                        decided_by = 'new_supplier_check',
-                        reason = ?,
-                        decided_at = ?
-                    WHERE invoice_id = ?
-                """, (
-                    f"New supplier '{invoice['supplier_name']}' not registered in database. Manual verification required.",
-                    datetime.utcnow().isoformat(),
-                    invoice_id
-                ))
-                conn.commit()
-            finally:
-                conn.close()
-            
-            result["success"] = True
-            result["decision"] = "waiting_for_review"
-            result["decided_by"] = "new_supplier_check"
-            result["reason"] = f"New supplier '{invoice['supplier_name']}' not registered in database. Manual verification required."
-            result["checks"] = {"supplier_exists": False}
-            return result
-        
-        # Step 3: Validate bank details (ONLY if supplier exists)
-        bank_validation = validate_bank_details(
-            invoice_account=invoice.get("account_no"),
-            invoice_ifsc=invoice.get("ifsc"),
-            invoice_upi=invoice.get("upi_id"),
-            supplier_id=invoice["supplier_id"]
-        )
-        
-        # If bank details don't match, flag the invoice
-        if not bank_validation["valid"] and bank_validation["severity"] == "critical":
-            logger.warning(f"Invoice {invoice_id} has bank detail mismatches: {bank_validation['flags']}")
-            
-            # Flag the invoice
-            flag_invoice_mismatch(invoice_id, bank_validation["flags"], bank_validation["severity"])
-            
-            result["success"] = True
-            result["decision"] = "flagged"
-            result["decided_by"] = "bank_validator"
-            result["reason"] = "; ".join(bank_validation["flags"])
-            result["checks"] = {"bank_validation": bank_validation}
-            return result
-        
-        # Step 4: Match purchase order (if supplier exists)
+        # Step 3: Match a purchase order. Without an amount there is nothing to
+        # match, and the engine holds the invoice (FAIL_SAFE).
         matched_order = None
-        matched_order_dict = None
-        matched_order = match_purchase_order(
-            supplier_id=invoice["supplier_id"],
-            amount=invoice["amount"]
-        )
-        # If matched, get the full order details
-        if matched_order:
-            from src.order_matcher import get_order_by_id
-            matched_order_dict = get_order_by_id(matched_order["order_id"])
+        if supplier and invoice["amount"] is not None:
+            matched_order = match_purchase_order(
+                supplier_id=invoice["supplier_id"],
+                amount=invoice["amount"]
+            )
         
-        # Step 5: Get earlier payments for duplicate check
+        # Step 4: Get earlier payments, for the duplicate and "paid before" checks
         conn = get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute("""
                 SELECT *
                 FROM payments
+                WHERE status = 'paid'
                 ORDER BY paid_at DESC
             """)
             earlier_payments = [dict(row) for row in cursor.fetchall()]
         finally:
             conn.close()
         
-        # Step 6: Get week spent
+        # Step 5: Get week spent
         from src.dashboard import get_this_week_payments
         from zoneinfo import ZoneInfo
         
         ist = ZoneInfo("Asia/Kolkata")
         today = datetime.now(ist)
         this_week_payments = get_this_week_payments(today)
-        week_spent = sum(p["amount"] for p in this_week_payments)
+        amounts = [p["amount"] for p in this_week_payments]
+        # If a paid amount is unknown, so is the total, and the engine holds the invoice.
+        week_spent = None if None in amounts else sum(amounts)
         
-        # Step 7: Get shop config
+        # Step 6: Get the limits. If the shop row is missing, the engine holds the invoice.
         conn = get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute("SELECT * FROM shop LIMIT 1")
             config_row = cursor.fetchone()
-            config = dict(config_row) if config_row else {"weekly_budget": 10000.0}
+            config = dict(config_row) if config_row else None
         finally:
             conn.close()
         
-        # Step 8: Prepare invoice data for decision engine
+        # Step 7: Prepare invoice data for decision engine
         invoice_data = {
             "invoice_id": invoice["invoice_id"],
             "supplier_id": invoice.get("supplier_id"),
@@ -260,20 +201,20 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
             "upi_id": invoice.get("upi_id"),
         }
         
-        # Step 9: Call decision engine
+        # Step 8: Call decision engine
         logger.info(f"Processing invoice {invoice_id} through decision engine...")
         
         decision_result = decide_payment(
             invoice=invoice_data,
-            supplier=supplier or {},
-            order=matched_order_dict,  # Pass the matched order
+            supplier=supplier,
+            order=matched_order,
             earlier_payments=earlier_payments,
             week_spent=week_spent,
             config=config,
             today=today.date().isoformat()
         )
         
-        # Step 10: Save decision to database
+        # Step 9: Save decision to database
         conn = get_connection()
         cursor = conn.cursor()
         
@@ -292,7 +233,7 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
                 decision_result["decision"],
                 decision_result["decided_by"],
                 decision_result["reason"],
-                str(decision_result.get("checks", {})),
+                json.dumps(decision_result["checks"], ensure_ascii=False),
                 datetime.utcnow().isoformat(),
                 invoice.get("supplier_id"),
                 matched_order["order_id"] if matched_order else None,
@@ -305,15 +246,12 @@ def process_confirmed_invoice(invoice_id: int) -> Dict:
         finally:
             conn.close()
         
-        # Step 11: No approval links needed - using password re-entry instead
-        # Approval links have been replaced with password modal in the UI
-        
-        # Step 12: Return result
+        # Step 10: Return result
         result["success"] = True
         result["decision"] = decision_result["decision"]
         result["decided_by"] = decision_result["decided_by"]
         result["reason"] = decision_result["reason"]
-        result["checks"] = decision_result.get("checks", {})
+        result["checks"] = decision_result["checks"]
         result["matched_order_id"] = matched_order["order_id"] if matched_order else None
         result["approval_links"] = None  # No longer using approval links
         

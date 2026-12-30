@@ -1,11 +1,44 @@
 """Pytest fixtures for MunimAI tests."""
 
-import pytest
+import os
+import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
-from src.db import init_db, load_csv
+
+import pytest
+
+# These lines must run before anything imports the app.
+# load_dotenv() never replaces a variable that already exists, so an empty key
+# here keeps the real key in .env out of the tests.
+RUN_LIVE = os.environ.get("RUN_LIVE") == "1"
+if not RUN_LIVE:
+    os.environ["GEMINI_API_KEY"] = ""
+
+# Every test run gets its own database file. No test may touch munimai.db.
+_TEST_FOLDER = Path(tempfile.mkdtemp(prefix="munimai-tests-"))
+os.environ["MUNIMAI_DB_PATH"] = str(_TEST_FOLDER / "test.db")
+
+from src.db import init_db, load_all_data
 from src.auth import hash_password
+
+init_db()
+load_all_data()
+
+
+def pytest_collection_modifyitems(items):
+    """Skip every test marked live, unless RUN_LIVE=1."""
+    if RUN_LIVE:
+        return
+    skip_live = pytest.mark.skip(reason="live test: set RUN_LIVE=1 to call Gemini")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip_live)
+
+
+def pytest_unconfigure(config):
+    """Delete the temporary database folder at the end of the run."""
+    shutil.rmtree(_TEST_FOLDER, ignore_errors=True)
 
 
 @pytest.fixture

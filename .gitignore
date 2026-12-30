@@ -40,7 +40,7 @@ Thumbs.db
 
 # Build
 dist/
-build/
+/build/
 *.egg-info/
 
 # MCP

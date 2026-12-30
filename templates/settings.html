@@ -101,8 +101,8 @@
             
             if (data.success) {
                 // Populate form fields
-                document.getElementById('autopay_limit').value = data.settings.autopay_limit || 10000;
-                document.getElementById('weekly_budget').value = data.settings.weekly_budget || 50000;
+                document.getElementById('autopay_limit').value = data.settings.autopay_limit ?? '';
+                document.getElementById('weekly_budget').value = data.settings.weekly_budget ?? '';
                 
                 // Display current settings
                 const settingsDiv = document.getElementById('currentSettings');
@@ -120,6 +120,8 @@
                         <span class="setting-value">${data.settings.shop_name || 'N/A'}</span>
                     </div>
                 `;
+            } else {
+                document.getElementById('currentSettings').textContent = data.error || 'Failed to load settings';
             }
         } catch (err) {
             console.error('Failed to load settings:', err);
@@ -144,10 +146,7 @@
             msgDiv.style.display = 'block';
             
             if (res.ok && data.success) {
-                let message = '✅ Auto-pay limit updated successfully!';
-                if (data.invoices_moved && data.invoices_moved > 0) {
-                    message += `<br><strong style="color: #10b981;">🎉 ${data.invoices_moved} invoice(s) automatically moved to Done!</strong>`;
-                }
+                const message = '✅ Auto-pay limit saved. Invoices that are already held stay held until you approve them.';
                 msgDiv.innerHTML = '<p style="color: #10b981; font-weight: 600;">' + message + '</p>';
                 loadSettings(); // Reload to show updated values
                 
