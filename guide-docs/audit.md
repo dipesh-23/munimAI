@@ -1654,3 +1654,19 @@ Start with Part 0 now.
 
 **Done:** Added the two proposed tests to `tests/test_module3.py`. All tests in parallel parts: 607 passed, 12 skipped, 0 failed. This entry was written before the commit `Module 3: test payments, duplicate protection and a locked audit trail`.
 **Decision:** The Module 3 code is approved. The message does not mention the browser check. For the rest of the work this message replaces the stage stops and the module order. It approves the plan, the code, the commits and the pushes it describes, and at most 40 Gemini requests.
+
+## Demo sprint, results, 2026-12-31T12:48:13Z
+
+**user said:** No new message. This entry records the results of the message in the entry of 2026-12-31T11:20:03Z.
+**Done:** Parts 1 to 6. Last run of `uv run check.py`: `offline tests pass: 748 passed, 0 failed, 12 skipped`, and PASS for all four checks.
+
+- **Chrome, live:** the whole `DEMO.md` script from a fresh start: 8 of 8 decisions as planned, no JavaScript error, no 4xx or 5xx, no full bank details.
+- **Chrome, second fresh start,** with `--saved-readings` and one live chat answer: the same result. A run before it had the key switched off by the check itself, so the assistant showed the saved facts without a rule number.
+- **Every page, link and button:** 24 links, none dead. Only the two expected refusals: 400 for a wrong IFSC, 401 for a wrong password.
+- **Empty key:** the app opens. The upload is saved as invoice #1 and held as `missing_data`, with the message "The AI reader could not be reached."
+- **`docs/results.md`:** 24 of 24 decisions, 23 of 24 reasons, 7 of 7 frauds and errors stopped, 0 of 15 clean bills held, 0 wrongful Autopaid. 1,000 bills: median 37.2 ms. 10,000 bills: median 124.0 ms, slowest 3953.0 ms. Nothing was paid twice. Live reading: 64 of 64 fields on 8 bills.
+- **Gemini requests:** 34 of at most 40.
+- **Approved test lines changed,** all because this message asked for the new behaviour: the Dashboard test in `test_module2.py` (the page is now made by the server); amounts with commas and "Waiting" in `test_module3.py`; the password in the budget and auto-pay posts of `test_module1.py` and `test_module3.py`; "Invoices page" instead of "inbox" in `test_guard.py`; 7 instead of 5 rules in `test_rag.py`.
+- **Mistake found and corrected:** the new handbook and the chat said that the owner can change bank details on the Suppliers page. Editing suppliers is hidden, so both now say what is possible today.
+
+**Decision:** The message approved the commits and the push. Moved to "Later" in `README.md`: correcting a reading, all checks again at approval, editing suppliers and orders, slowing down repeated logins, past weeks in exports, Linux setup, removing unused files.

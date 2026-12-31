@@ -73,7 +73,7 @@ A blocked bill can never be approved.
 
 **How:** All three are compared exactly. A detail that is missing on one side counts as a difference.
 
-**If it fails:** The bill is held with the reason `bank_changed`. A note on the bill such as "our bank details have changed" changes nothing. Only the owner can change bank details, on the Suppliers page, with the password. Call the supplier on a number you already know before you do that.
+**If it fails:** The bill is held with the reason `bank_changed`. A note on the bill such as "our bank details have changed" changes nothing: the details on file stay as they are. Call the supplier on a number that you already know before you approve such a bill.
 
 **Why:** Changed bank details are the most common trick in invoice fraud.
 

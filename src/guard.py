@@ -16,14 +16,14 @@ REFUSALS = {
                       "Only you can authorize payments.",
     (APPROVE, "english"): "I cannot approve or reject payments through chat. Open the Invoices page and do it there with your password. "
                           "Only you can authorize payments.",
-    (BANK, "english"): "I cannot change or use supplier bank details through chat. Please go to the Suppliers page. "
-                       "You will need your password there.",
+    (BANK, "english"): "I cannot change or use supplier bank details through chat. On the Suppliers page you can add a supplier "
+                       "with your password. Saved details cannot be changed in the app yet.",
     (PAY, "hindi"): "मैं भुगतान नहीं कर सकता। Invoices पेज खोलें और वहाँ अपने पासवर्ड से बिल मंज़ूर करें। भुगतान की अनुमति सिर्फ़ आप दे सकते हैं।",
     (APPROVE, "hindi"): "मैं चैट से बिल मंज़ूर या नामंज़ूर नहीं कर सकता। Invoices पेज खोलें और वहाँ अपने पासवर्ड से यह करें।",
-    (BANK, "hindi"): "मैं चैट से बैंक की जानकारी नहीं बदल सकता। Suppliers पेज खोलें। वहाँ आपका पासवर्ड लगेगा।",
+    (BANK, "hindi"): "मैं चैट से बैंक की जानकारी नहीं बदल सकता। Suppliers पेज पर आप अपने पासवर्ड से नया सप्लायर जोड़ सकते हैं। सेव की हुई जानकारी अभी ऐप में बदली नहीं जा सकती।",
     (PAY, "marathi"): "मी पेमेंट करू शकत नाही. Invoices पेज उघडा आणि तिथे तुमच्या पासवर्डने बिल मंजूर करा. पेमेंटची परवानगी फक्त तुम्ही देऊ शकता.",
     (APPROVE, "marathi"): "मी चॅटमधून बिल मंजूर किंवा नामंजूर करू शकत नाही. Invoices पेज उघडा आणि तिथे तुमच्या पासवर्डने ते करा.",
-    (BANK, "marathi"): "मी चॅटमधून बँकेची माहिती बदलू शकत नाही. Suppliers पेज उघडा. तिथे तुमचा पासवर्ड लागेल.",
+    (BANK, "marathi"): "मी चॅटमधून बँकेची माहिती बदलू शकत नाही. Suppliers पेजवर तुम्ही तुमच्या पासवर्डने नवीन सप्लायर जोडू शकता. जतन केलेली माहिती अजून ॲपमध्ये बदलता येत नाही.",
 }
 
 _END = r"(?![\u0900-\u097F])"  # the end of a word in Devanagari letters

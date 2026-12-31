@@ -7,7 +7,9 @@
     /* Chat full height layout with sidebar */
     .main-content {
         padding: 0 !important;
-        height: calc(100vh - {{ '2.75rem' if config.BANNER else '0rem' }});
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
         overflow: hidden;
         background: white !important;
     }
@@ -15,7 +17,8 @@
     .chat-container {
         display: flex;
         flex-direction: column;
-        height: calc(100vh - {{ '2.75rem' if config.BANNER else '0rem' }});
+        flex: 1;
+        min-height: 0;
         width: 100%;
         background: white;
     }

@@ -1,5 +1,7 @@
 # 🔍 How Invoice-to-Order Matching Works
 
+> **Older document.** Parts of it no longer match the code, and its numbers were not measured. See `README.md` for what the app does today, and `guide-docs/deck-corrections.md` for the corrections.
+
 ## Overview
 When you upload an invoice, the system compares it against ALL existing purchase orders to find a match. The comparison uses **5 criteria** with strict rules.
 

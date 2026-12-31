@@ -1,5 +1,7 @@
 # Security Improvements - Bank Details Masking
 
+> **Older document.** Parts of it no longer match the code, and its numbers were not measured. See `README.md` for what the app does today, and `guide-docs/deck-corrections.md` for the corrections.
+
 ## Summary
 Implemented comprehensive bank details masking across all user-facing interfaces and AI responses to prevent unauthorized access to sensitive financial information.
 
