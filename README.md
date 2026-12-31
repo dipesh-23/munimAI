@@ -134,4 +134,3 @@ The decision function has no database and no AI inside. We decided 10,000 genera
 | `src/agent.py`, `src/shop_facts.py`, `src/guard.py` | The assistant, its read-only facts, and the refusals |
 | `handbook/payment-policy.md` | The policy in plain words, which the assistant searches |
 | `tests/` | The tests. Those that call Gemini are skipped, unless `RUN_LIVE=1` is set. |
-| `guide-docs/` | How it was built, with every decision in `audit.md` |
