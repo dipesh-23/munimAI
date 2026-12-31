@@ -1,90 +1,118 @@
-# Module 2 requirements: questions
+# Module 3 requirements: questions
 
-Write a letter after each `[Answer]:`. If you choose E, describe what you want. There are four questions, because the prompt, your four points and your Module 1 answers already settle the rest.
+Write a letter after each `[Answer]:`. If you choose E, describe what you want. There are four questions. The prompt, your five points and your earlier answers settle the rest.
 
-Two words used below: **hold** means the invoice waits for the owner. A purchase order is **open** until one invoice for it is accepted, and **closed** after that (your Module 1 answer 4A).
+Three words used below:
 
-## Question 1. Which failed uploads become a held record?
+- **Hold** means the bill waits for the owner, who can approve or reject it.
+- **Blocked** means the bill is a duplicate. It stays visible, and nobody can approve it.
+- The **payment key** is a short text that names one bill. The database and the mock gateway refuse the same key twice, so a bill cannot be paid twice.
 
-Today every failed upload is deleted, with its file. The prompt says to keep an unreadable or incomplete invoice. It does not say what to do when Gemini itself cannot be reached: no internet, no key, or the daily limit is used up.
+## Question 1. A bill has no readable invoice number, and the owner approves it. What is its payment key, and how is a copy noticed? (your point 3)
 
-- A) All of them. Whatever goes wrong with the reading, the file and a held record are kept. **(Recommended: nothing the owner uploads is lost, and in Module 5 the owner can type in the details even when the AI is down. The cost: trying again later makes a second record, and the first must be rejected by hand.)**
-- B) Only when Gemini answered, but the reading is unusable or incomplete. If Gemini cannot be reached, show an error and keep nothing.
-- C) Keep all of them, but try Gemini again automatically later.
-- D) Keep the file, but make no invoice record.
+A normal key is the supplier plus the cleaned-up number. Here there is no number. Today such a bill can be approved, even when its date is missing too.
+
+- A) The key is the supplier, the date and the amount. A later bill with the same three is a duplicate, whether or not it has a number. If the date is missing too, approval is refused (HTTP 400), because nothing is left that would show a copy. **(Recommended: it uses the second duplicate rule in your prompt, so there is no extra rule to learn. The cost: two real bills with no number, for the same amount on the same day, count as one. The second is Blocked.)**
+- B) Refuse to approve a bill with no number, until the owner can type it in (Module 5). Until then, such a bill can only be rejected.
+- C) The key is the purchase order. A bill with no order cannot be approved.
+- D) The key is our own record number. The same record is never paid twice, but a copy of the bill gets a new record, so it could be paid again.
 - E) Other (please describe)
 
 [Answer]: A
 
-## Question 2. What happens when the amount fits no open order from that supplier?
+## Question 2. The owner rejected a bill, and it is uploaded again. What happens?
 
-The bill is held in every case. This decides what the owner sees, and whether approving the bill closes an order.
+The prompt says this must be noticed. It does not say what follows. An unreadable record that was rejected does not count here, because your Module 2 answer 3A lets a clearer copy through.
 
-Example: the order is Rs 4,800 and the bill says Rs 5,400.
-
-- A) Hold it as `amount_mismatch`, and name the closest open order and the difference. If the owner approves the bill, that order closes. **(Recommended: the demo data expects `amount_mismatch` here, and closing the order stops a second, corrected bill for the same goods from being Autopaid. The cost: a Rs 500 bill is also compared with a Rs 9,000 order if that is the only one open, and approving it closes that order. A later bill for it is then held, not paid.)**
-- B) The same as A, but the order stays open after the owner approves the bill.
-- C) Hold it as `no_order`, and name no order.
-- D) Name the closest order only if it is within 25%, otherwise `no_order`. The 25% is my own number, not one from your documents.
+- A) Hold it with the reason `rejected_before`, and show when it was rejected. It is never Autopaid. The owner can approve it with the password. **(Recommended: the owner may have rejected it by mistake, or the supplier may have been right. The cost: a bad bill that is sent again comes back to the owner's list each time.)**
+- B) Block it, like a duplicate. A wrong click on Reject can then never be put right.
+- C) Treat it as a new bill, with a note. It could be Autopaid.
+- D) Refuse the upload and keep no record.
 - E) Other (please describe)
 
 [Answer]: A
 
-## Question 3. A bill was held because its amount could not be read. The owner uploads a clearer copy. What happens?
+## Question 3. Which held bills count towards this week's budget?
 
-Today the copy has the same invoice number, so it is refused as a duplicate and deleted. I confirmed this in a test database. Once incomplete bills are kept, this will happen often.
+In Module 1 you decided that held bills count, so that they cannot overspend the week. `SPEC.md` says "paid + pending this week", which can be read in two ways for a bill that has waited since last week. Today the Dashboard counts every held bill, and the engine counts none.
 
-- A) Read the clearer copy as a normal bill. A held record with no number, date or amount does not count as an earlier bill, unless the owner has approved it. The incomplete record stays until the owner rejects it. **(Recommended: a bad photo can then never block the real bill.)**
-- B) Refuse the copy, as today. The owner must discard the incomplete record first.
-- C) Fill the old record with the new reading, so that only one record remains. The first reading is lost.
-- D) Read the copy, but always hold it, so that the owner compares the two.
+- A) Every bill that is waiting for the owner, whatever week it was uploaded in. **(Recommended: approving an old bill spends this week's money, so the money must still be there. The cost: a forgotten or wrong bill uses up budget until the owner approves or rejects it. One held bill of Rs 55,000 would stop Autopay for anything above Rs 5,000.)**
+- B) Only bills uploaded this week. An old bill stops counting on Monday, so approving it later can overspend the week.
+- C) Only bills whose own invoice date is in this week.
+- D) Only bills that the owner could approve as they are: the supplier is on file and the order is still open.
 - E) Other (please describe)
+
+In every option, Blocked and Rejected bills do not count, a bill is not counted against itself, and a missing amount is left out.
+
+[Answer]: D
+
+**Added by your message of 2026-12-30T23:59:57Z:** a waiting bill counts unless approving it would be refused. The approval route and the total use the same check. A bill with no matching order still counts if it can be approved.
+
+## Question 4. The test payment fails. What happens to the bill?
+
+Success criterion 4 says that a forced failure gives no payment row, no `TEST-` ID and no audit entry. The principle of the project says that every important action is logged.
+
+- A) The bill is held with the reason `payment_failed`, and its order stays open. If the owner approves it later, the payment is tried again. There is no payment row, no ID and no entry that says "paid", but one audit entry says that the payment failed. **(Recommended: nothing is lost, and the Audit page explains why the bill waits. I read "audit entry" in the criterion as the entry for a payment.)**
+- B) The same as A, but with no audit entry at all about the failure.
+- C) Try three more times by itself, then hold the bill as in A.
+- D) Undo everything, including the record of the bill, and show an error.
+- E) Other (please describe)
+
+If the failure happens while the owner is approving, the bill simply stays held, with an error message.
 
 [Answer]: A
 
-## Question 4. How many live Gemini calls may I make in this module?
-
-Your answer sets the most I may make. I will make them only at the end of the code stage, after the offline tests pass, and I will send only invented bills. Automatic retries will be off for these calls, so one call means one request. `temperature` will be removed first, so the first call also tests that.
-
-There is no `.env` file in this folder today, so no call can work yet. Before that step you would add your own key to `.env` yourself. Never paste it into the chat.
-
-- A) Three: one English PDF, one Hindi bill and one Marathi bill. **(Recommended: the first proves success criterion 5, and the other two are the first evidence that Hindi and Marathi reading works. All 29 sample bills are in English.)**
-- B) One: the English PDF only. Hindi and Marathi wait for Module 8.
-- C) Four: the three in A, plus the same PDF again with `temperature` sent, to see if it is refused.
-- D) None for now. Success criterion 5 stays open.
-- E) Other (please describe)
-
-[Answer]: A
+**Added by your message of 2026-12-30T23:59:57Z:** the opposite case is covered too, a payment that succeeds and is then not saved. `requirements.md` explains it under "Paid, but not saved".
 
 ---
 
 # My assumptions
 
-Tell me if any of these is wrong. Otherwise I will build on them.
+You confirmed all 24 in your message of 2026-12-30T23:59:57Z, with three additions. Your message of 2026-12-31T00:08:14Z settled four more points. `requirements.md` contains all of them, and it counts where it differs from the list below: number 21 (some older bills get no payment row).
 
-**Reading**
+**What an audit row may contain (your point 1)**
 
-1. **Confidence** is one number from 0 to 1 for the whole bill. If it is missing, is not a number, or is outside 0 to 1, it counts as 0. It is the AI's own estimate, so it can hold a bill but never proves that a reading is right.
-2. **Free text** printed on the bill is saved in a new `notes` column, and the engine searches it for the warning words. It is not shown on pages, in replies or in logs, because it may contain an account number.
-3. **Digits.** Devanagari digits become 0-9 in the invoice number, date and amount. Commas and the rupee sign are removed from amounts. A date in any form other than YYYY-MM-DD is not guessed; the bill is held.
-4. **Account numbers are not converted**, because the prompt names only the three fields above. A bill that prints its account number in Devanagari digits is held by `PAY-006`.
-5. **PDF.** The file is sent as a dictionary with `mime_type` and `data`. I checked offline that the installed library accepts this form.
-6. **File types** outside JPG, PNG, WEBP and PDF are still refused, with no record.
+1. **Only listed fields.** One function writes audit rows. It accepts the time, the event, who did it, our own record numbers, the supplier and order numbers, amounts, fixed reason codes and the `TEST-` ID. Any other field is an error, so free text cannot slip in.
+2. **Text from the bill.** The free text and the printed supplier name are never saved in an audit row. The invoice number is saved, but anything in it that looks like a bank account or UPI ID is masked first.
+3. **Bank details** are masked in one shared function: account number, IFSC and UPI ID. Module 4 will use the same function for pages and exports. Today's UPI mask has a fault: an ID without `@` is shown in full.
+4. **Failed login.** The typed e-mail is saved only if it belongs to a user. People sometimes type a password there by mistake.
+5. **The test** does every action once with marked values for the account, UPI ID, password and free text, then searches every audit row for them.
 
-**Matching**
+**The audit trail**
 
-7. **One matching function** looks at open orders from the same supplier, using the tolerance in the `shop` row. The closest total wins. If two totals are equally close, the nearest order date wins, then the lower order number.
-8. **The date only breaks ties**, as the prompt says. A bill dated long before or after its order can still match. The order number printed on the bill is not used.
-9. **A closed order** is one linked to an invoice that was Autopaid or approved by the owner. This is worked out from the invoices, so there is no second record to keep in step. If the only fitting order is closed, the bill is held by `PAY-003` with a new reason, `already_billed`.
-10. **A suspended supplier** is found by name and held by `PAY-001` as `supplier_suspended`. The Suppliers page calls this status "Inactive". If an active and a suspended supplier share a name, the active one is used. The page cannot save a status until Module 6, so the tests set it in the test database.
-11. **Payment history.** `data/payments.csv` gets invented payments for SUP001 to SUP006, all dated before the first sample order. SUP007 (Desai Beverages) and SUP008 (Mehta Supplies) stay new.
+6. **Together or not at all.** A change and its audit entry are saved in one transaction (a group of steps that either all happen or none do).
+7. **A wrong password** when approving, rejecting, changing a supplier or opening bank details is logged too.
+8. **Old entries** in `invoice_audit_log` and `supplier_changes` are copied into the new table, masked. The old tables stay, but nothing writes to them any more.
+9. **"One audit entry" for an Autopaid bill** means one entry that says it was decided and paid, with its `TEST-` ID. The upload and the reading have their own entries.
 
-**Pages and stored data**
+**Duplicates**
 
-12. **A missing value** is shown as "Not read" on every page and in the CSV, Excel and PDF exports. A missing amount is left out of totals.
-13. **Approving a bill with no amount is refused** (HTTP 400). Today it is marked as paid, the week's total becomes unknown, and every later bill is held.
-14. **Older databases.** `invoices` gets two new columns, `confidence` and `notes`. If an existing database lacks them, the app first saves a copy of the file, then adds them. It changes no stored value. There is no `munimai.db` in this folder today.
+10. **The same supplier, amount and date is a duplicate even if the numbers differ.** The prompt, `SPEC.md` and the demo data agree on this, because an edited number is a known trick. The cost: if the dairy sends two real bills of Rs 2,500 on one day, the second is Blocked and cannot be paid in the app.
+11. **A copy of a bill that is still held** is Blocked too. If the first one is rejected later, the copy stays Blocked, and the bill must be uploaded again.
+12. **Unknown suppliers** are compared by the cleaned-up name on the bill.
+13. **The engine still decides.** It gets the earlier bills as one more input and stays free of any database or clock. `tests/test_module1.py` does not change.
+14. **An upload that is a duplicate** answers normally, with the decision `blocked`. Today it answers HTTP 400. The file is kept too.
+15. **The duplicate log** (your point 5) is saved together with the Blocked record, so it can no longer fail without anyone noticing. It also accepts an unknown supplier.
+
+**Two requests at the same moment (your point 4)**
+
+16. **Three database rules:** one accepted or waiting bill per supplier and number, one per supplier, date and amount, and one accepted bill per order. Your Module 2 rule stays: an incomplete held record does not count.
+17. **The one that comes second** is Blocked if it is the same bill. If it is another bill for the same order, it is held as `already_billed`. A second approval is refused with a plain message.
+
+**Payment, week and database**
+
+18. **Approving a bill also makes a test payment,** in the same way as Autopaid. The gateway gets the supplier number as the payee, never the bank details.
+19. **What was paid this week** is read only from payment rows (your point 2). An approved bill moves from "held" to "paid", so it counts once. The Dashboard, the exports and the engine use the same number.
+20. **Times** stay saved in UTC. One function changes them to India time before anything is compared. The Audit page shows India time.
+21. **An older `munimai.db`** is copied before it is changed. Each accepted invoice without a payment row gets one. If two accepted invoices break a new rule, the app stops, names them and changes nothing. There is no `munimai.db` in this folder today.
+22. **Foreign keys** (the rule that an order must belong to a real supplier) are switched on. I tried this on a copy: all 454 tests still pass. An order for an unknown supplier then gets HTTP 400.
+23. **Rejected bills** stay visible in the "All" list, marked as rejected. Their own tab comes in Module 5. A Blocked bill cannot be approved or rejected.
 
 **What changes for you after this module**
 
-15. **A clean bill can be Autopaid for the first time.** Until Module 5 the upload still confirms the reading for the owner, as it does today. Autopaid only changes the status. The simulated payment record comes in Module 3, and no real money moves in any module.
+24. **A new supplier becomes a known one** after the first bill you approve, because a payment now exists. The next clean bill from that supplier can be Autopaid.
+
+# Conflicts between documents
+
+1. `guide-docs/audit-report.md` (item 6) says that a bill for the same amount on the next day must be held. The prompt says it is not a duplicate. I follow the prompt: it goes through the normal checks and can be Autopaid.
+2. An approved Module 2 test, `test_a_copy_is_refused_if_the_incomplete_bill_was_accepted`, expects that no record of the copy is kept. The prompt for Module 3 says that a duplicate stays as a Blocked record. This test and `test_a_copy_of_a_complete_held_bill_is_still_refused` will need new expected results. I will name both in the execution plan, so that you can approve that change.

@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Any, Optional, Tuple, List
 from pathlib import Path
 
+from src.audit import APP, record
 from src.gemini_client import UnusableAnswer, call_gemini_vision
 from src.db import get_connection
 
@@ -21,6 +22,9 @@ logger = logging.getLogger(__name__)
 UNREACHABLE = "The AI reader could not be reached."
 BAD_FILE = "The file could not be opened."
 BAD_ANSWER = "The AI reader's answer could not be used."
+
+# The same results as code words, for the audit trail. Anything else is "incomplete".
+_READING_CODES = {None: "complete", UNREACHABLE: "reader_unreachable", BAD_FILE: "bad_file", BAD_ANSWER: "bad_answer"}
 
 # The fields that every bill needs, with their names in plain words
 NEEDED = {
@@ -250,14 +254,22 @@ def validate_extraction(data: dict) -> Tuple[bool, List[str]]:
     return is_valid, errors
 
 
-def save_invoice_to_db(file_name: str, extracted_data: dict, tokens_used: int) -> int:
+def save_invoice_to_db(
+    file_name: str,
+    extracted_data: dict,
+    tokens_used: int,
+    uploaded_by: Optional[str] = None,
+    problem: Optional[str] = None,
+) -> int:
     """
-    Save invoice to database.
+    Save invoice to database, together with its two audit entries.
     
     Args:
         file_name: Name of uploaded file
         extracted_data: Extracted invoice data
         tokens_used: Total tokens used in extraction
+        uploaded_by: E-mail of the user who uploaded the file
+        problem: What went wrong with the reading, or None
     
     Returns:
         invoice_id (newly inserted)
@@ -308,6 +320,11 @@ def save_invoice_to_db(file_name: str, extracted_data: dict, tokens_used: int) -
         ))
         
         invoice_id = cursor.lastrowid
+        amount = extracted_data.get("amount")
+        record(conn, "upload", actor=uploaded_by, invoice_id=invoice_id)
+        record(conn, "extraction", actor=APP, invoice_id=invoice_id, invoice_no=extracted_data.get("invoice_no"),
+               amount=amount if isinstance(amount, (int, float)) else None,
+               reason=_READING_CODES.get(problem, "incomplete"))
         conn.commit()
         
         logger.info(f"Saved invoice to database with ID: {invoice_id}")
@@ -354,7 +371,7 @@ def _read_file(image_path: str, attempts: int) -> Tuple[Optional[dict], Optional
     return data, f"Some details could not be read: {missing}.", tokens
 
 
-def read_invoice(image_path: str, save_to_db: bool = True, attempts: int = 2) -> dict:
+def read_invoice(image_path: str, save_to_db: bool = True, attempts: int = 2, uploaded_by: Optional[str] = None) -> dict:
     """
     Main function: read an invoice, and save a record whatever goes wrong.
     
@@ -365,6 +382,7 @@ def read_invoice(image_path: str, save_to_db: bool = True, attempts: int = 2) ->
         image_path: Path to invoice image or PDF
         save_to_db: Whether to save to database (default: True)
         attempts: How many times to try when Gemini is busy or slow
+        uploaded_by: E-mail of the user who uploaded the file, for the audit trail
     
     Returns:
         {
@@ -382,7 +400,7 @@ def read_invoice(image_path: str, save_to_db: bool = True, attempts: int = 2) ->
     
     invoice_id = None
     if save_to_db:
-        invoice_id = save_invoice_to_db(Path(image_path).name, data or {}, tokens)
+        invoice_id = save_invoice_to_db(Path(image_path).name, data or {}, tokens, uploaded_by, problem)
     
     return {
         "success": problem is None,

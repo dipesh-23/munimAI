@@ -1398,3 +1398,259 @@ Module 3 needs no live Gemini calls. Ask me your questions, then stop.
 
 **Done:** Logged this message before the commit, staged it and ran the key check again. The commit is made only if that check prints nothing. The start of Module 3 is recorded in the next entry, after the commit.
 **Decision:** Module 2 Finish approved. Commit with the message above, without a push. Module 3 starts at the Requirements stage, with five extra points and no live Gemini call.
+
+## Module 2 committed, Module 3 questions written, 2026-12-30T23:52:30Z
+
+**user said:** nothing new. This entry holds the result of the message above.
+
+**Done:** The key check printed nothing, and Module 2 was committed as `a9dcb46` (41 files). Nothing was pushed. Copied `guide-docs/discover/` and `guide-docs/build/` to `guide-history/module-2/`, checked that the copies are identical, and emptied both folders. Read the code that Module 3 touches and measured how it behaves today, in throwaway databases and with no Gemini call. Wrote four questions, 24 assumptions and two conflicts to `guide-docs/discover/requirements/requirement-verification-questions.md`. No application code was changed.
+**Decision:** Waiting for the user's answers.
+
+## Requirements (Module 3), 2026-12-30T23:59:57Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+1A, 2A, 3D, 4A. The 24 assumptions are correct, with these additions:
+
+1. For 3D, a waiting bill counts towards the budget unless approving it would be refused. Use the same check as the approval route, so the two can never differ. A bill with no matching order still counts if it can be approved. Test that a large bill from an unknown supplier does not stop Autopay.
+
+2. Question 4 covers a gateway that fails. Also cover the opposite: the test payment succeeds, but saving to the database fails. The next try must not pay twice, and the bill must not be stuck because the gateway refuses its key. Say how this works and test it.
+
+3. The tests for two requests at the same moment must not depend on luck. Make both requests pass the first check before either one saves, so that the old code fails every time.
+
+I accept that the same supplier, date and amount counts as a duplicate even with different numbers, as SPEC.md says.
+
+I approve new expected results for the two Module 2 tests you named. They must still prove that the copy is never paid and that it leaves a Blocked record. Name the exact changes in the execution plan.
+
+Write the requirements, then stop.
+`````
+
+**Done:** Filled in the four answers and checked that they fit together. Wrote `guide-docs/discover/requirements/requirements.md`, with a section for each of the additions 2 and 3. No application code was changed.
+**Decision:** Answers 1A, 2A, 3D and 4A. The 24 assumptions are confirmed, with three additions. New expected results are approved for two Module 2 tests; the execution plan must name the exact changes. The requirements are waiting for approval.
+
+## Execution plan (Module 3), 2026-12-31T00:08:14Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I approve the Module 3 requirements. Settle these four points in the execution plan, and update the requirements to match:
+
+1. The one-at-a-time step covers only checking, paying and saving. The Gemini call happens before it and never while the database is locked. Test that a second request is not held up while a slow reading is running.
+
+2. A bill held as payment_mismatch cannot be approved, because the gateway would refuse its key. Show both amounts in plain words, do not count it towards the budget, and say what the owner can do with it.
+
+3. When upgrading an older database, an accepted bill with no supplier or no amount cannot get a payment row. Do not invent one and do not stop the app. List it in an audit entry and leave the bill unchanged. Test it. Payment rows created by the upgrade must be marked as imported, so that they do not look like new payments.
+
+4. Give the gateway's file a name that .gitignore already covers, and prove it with git check-ignore.
+
+Also add this to the open gaps: a large waiting bill that uses a known supplier's name still counts towards the budget until the owner rejects it.
+
+Write the execution plan with the exact changes to the two Module 2 tests, then stop.
+`````
+
+**Done:** Updated `requirements.md` with the four points and the new open gap. Tried the riskiest parts on a copy outside the project: held after each check, today's code accepted two bills for one order in 10 of 10 tries in each of three cases, and the three database rules break none of the 454 tests. Wrote `guide-docs/discover/plans/execution-plan.md`, with the exact changes to the two Module 2 tests. Found a third test that expects a fault, `test_supplier_masking`, and named its one-line change. No application code was changed.
+**Decision:** The Module 3 requirements are approved. The execution plan is waiting for approval.
+
+## Code generation plan (Module 3), 2026-12-31T00:25:47Z
+
+**user said:** "Approved, write the Module 3 code generation plan"
+**Done:** Read every function that will change, and tried the unclear parts on throwaway files. Wrote `guide-docs/build/plans/code-generation-plan.md`. It differs from the execution plan in four places, all named at its start: a third trigger for the audit table, a corrected sentence about restoring an older database, the removal of the unused `execute_payment()`, and a new address for Reject. No application code was changed.
+**Decision:** The Module 3 execution plan is approved. The code generation plan is waiting for approval.
+
+## Code generation plan (Module 3) approved, tests next, 2026-12-31T10:13:29Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I approve the Module 3 code generation plan, including the third trigger, the removal of execute_payment(), and the new address for Reject. Make these changes to the plans first:
+
+1. The execution plan says the SQLite journal file holds no secrets. That is wrong: it can hold old copies of rows, including full account numbers. Correct the text. I approve adding three lines to .gitignore: *.db-journal, *.db-wal and *.db-shm. Prove them with git check-ignore.
+
+2. In src/audit.py, masking must not change the actor's e-mail, our own record and order numbers, or the TEST- ID. Test that all of them can be read in full on the Audit page, and that a real UPI ID in an invoice number is still masked.
+
+3. Add to the open gaps for Module 5: after slashes are removed, different invoice numbers such as 1/12 and 11/2 look the same, so a real bill can be Blocked and never approved.
+
+Now write the tests, run them, show me the failures and the forced "same moment" results on the old code, and stop. Do not write application code yet.
+`````
+
+**Done:** Changed the three plans as asked, and added three lines to `.gitignore`. Next: write the tests, run them on today's code, and stop. The results are in the next entry.
+**Decision:** The Module 3 code generation plan is approved, with three changes. No application code before the tests are approved.
+
+## Tests written (Module 3), 2026-12-31T10:31:25Z
+
+**user said:** (no new message; this entry records the result of the work asked for in the entry above)
+**Done:** Wrote `tests/test_module3.py` with 151 tests, and changed three existing tests as approved. On today's code, 128 of the 151 fail and 23 pass. Of the older tests, only the 5 cases of the three changed tests fail. The three forced "same moment" cases failed 30 times in 30 tries, each time with "2 bills were accepted, not one". 74 of the failures stop at a file or table that does not exist yet, so the rest of those tests has not run. `check.py` therefore prints FAIL for the offline tests, as expected at this point. No application code was changed.
+**Decision:** None yet. The tests are waiting for approval.
+
+## Code and test run (Module 3), 2026-12-31T10:40:06Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+I approve these tests. Write the Module 3 code, Unit A first and then Unit B.
+
+74 tests have only failed at a missing part, so the rest of each has never run. After everything passes, prove that they catch real mistakes. On a copy outside the project, make each break below separately, run the Module 3 tests, and show how many fail and one real message:
+
+1. Remove the lock and the three unique rules together.
+2. Remove only the three unique rules.
+3. Remove the third audit trigger.
+4. Turn off the masking in src/audit.py.
+5. Skip the step that finishes old business.
+6. Save the bill's status without its audit entry when the entry fails.
+7. Let the upgrade load payment history only into an empty table.
+8. Count every waiting bill towards the budget.
+
+If any break is not caught, tell me and propose a test before adding it. Do not change or weaken an approved test. If one turns out to be wrong, stop and explain.
+
+Put these results in the test report. Then prepare my browser check without a key, and stop. Make no Gemini calls, and do not stage or commit.
+`````
+
+**Done:** Started the application code, Unit A first. The result is in the next entry.
+**Decision:** The Module 3 tests are approved. They may not be changed or weakened.
+
+## Code written and tested (Module 3), 2026-12-31T11:11:33Z
+
+**user said:** (no new message; this entry records the result of the work asked for in the entry above)
+**Done:** Wrote Unit A and Unit B. `check.py`: four PASS lines, 605 passed, 12 skipped. The three forced "same moment" cases passed 30 times in 30 tries. All eight breaks were caught, and a control copy without a break had 0 failures. Reading the code again, I found and corrected two mistakes that no approved test catches: a bill whose saving failed lost its order, and a payment was saved for an order that was already billed. Wrote `guide-docs/build/test-report.md`. Prepared a test shop and a start script outside the project. No approved test was changed, no Gemini call was made, and nothing was staged or committed.
+**Decision:** None yet. Waiting for the user's browser check, and for an answer about adding the two proposed tests.
+
+## Finish (Module 3) and start of the demo sprint, 2026-12-31T11:20:03Z
+
+**user said:** (whole message, copied by a script)
+
+`````text
+# Push the current work, then finish the demo prototype in one run
+
+I must submit a working prototype and record a demo video within a few hours. Judges score **functionality, innovation, technical implementation, scalability, feasibility and impact**. From this message on, finish the work in one run. Do not go module by module.
+
+## What changes in how we work
+
+- This message replaces the stage stops in `guide_workflow.md` and the module order in `completion-prompt.md` for this run. It is my approval for the requirements, the plan, the code, the commits and the pushes described here. I will not answer questions while you work.
+- Write one short plan in `guide-docs/build/plans/demo-sprint-plan.md`, then start. Skip the separate requirements, execution plan and history copies.
+- Still log this message and the results in `guide-docs/audit.md`, with real timestamps.
+- Do the parts below in order. After each part, all tests must pass. Then commit it locally, so there is always a version that works.
+- **If a feature cannot be finished, hide its button or link and add it to a "Later" list.** Never leave a broken button, an invented number or a fake result in the app.
+- Never weaken a rule or an approved test to make the demo look better. If a feature here must change what an approved test expects, change only that line and list it in the final report.
+
+**These limits stay:** never open or print `.env`. No real payments. No changes to `uv.lock` or package versions. Keep the seven-check engine the only thing that can choose Autopaid. Never change `munimai.db` for the demo.
+
+**Stop early only if** you would need a new package, would have to delete my data, or find that a bill could be paid twice or paid after a failed check, and you cannot fix it.
+
+---
+
+## Part 0. Save and push the current work first
+
+1. I approve the Module 3 code. Add your two scratch tests to `tests/test_module3.py`. Run all tests and `check.py`.
+2. Write the Finish entry, stage files by name (leave out the `.docx`), run the key check, and commit: `Module 3: test payments, duplicate protection and a locked audit trail`
+3. The GitHub repository is public. Before pushing, run the key check on everything that will be pushed (`git diff origin/main..HEAD`, after `git fetch`). Confirm that no `.env`, database, journal file or `uploads/` content is in any of those commits. If something is, do not push. Tell me at the end.
+4. If `origin/main` is an ancestor of `HEAD`, push to `main`. If it is not, push to a new branch called `demo-prototype`. **Never force-push.**
+5. If GitHub refuses the push because of login or permission, write down the exact command for me and carry on.
+
+---
+
+## Part 1. The main screens
+
+**Upload page (`/upload-invoice`, a 404 today).** This is the centre of the video. The owner picks a file and sees, on one page:
+- what the AI read: supplier, number, date, amount, language, confidence and masked bank details
+- all seven checks as a list, each with a tick or a cross and one plain sentence, such as "Order PO-017 is Rs 4,800. This bill is Rs 600 more."
+- the decision in large text (Autopaid, Waiting for you, Blocked), the matched order, and the `TEST-` ID if paid
+
+It uses the same upload code as the chat. Do not write a second path to a decision.
+
+**Invoice page.** Fix "Failed to load order details". Show the same seven checks, masked bank details and India time.
+
+**Invoices page.** Tabs with counts: Paid, Waiting, Blocked, Rejected. The approve box lists every failed check before asking for the password.
+
+**Dashboard.** Remove every invented number. Show only values from the database: this week's budget (paid, waiting, left), number of bills by decision, amount held or blocked before payment, and the share handled without the owner. Show "No data yet" when empty.
+
+**Suppliers and Orders.** Make Add Supplier and Add Order work, with checks for blank names, IFSC format, unknown suppliers and amounts. Adding a supplier needs the password. Hide Edit and Deactivate if they do not already work.
+
+## Part 2. Safe to show
+
+- Mask account numbers, IFSC and UPI IDs on every page, reply, export and log.
+- Put all data into pages as text, never as HTML. Remove `|safe` from stored data. In exports, stop a name that starts with `=`, `+`, `-` or `@` from running as a formula.
+- Debug off by default. Remove `/test-api`. Limit uploads to 10 MB with a clear message. Set `SameSite=Lax` and `HttpOnly` on the cookie.
+- Changing the budget or the auto-pay limit needs the password. Text, `NaN` and negative values give HTTP 400.
+
+## Part 3. The assistant
+
+- Replace the six invented invoices with read-only, masked data from the real database: bills, saved checks, orders, suppliers and this week's budget.
+- It must answer "Why was invoice 5 held?" from that bill's saved checks, and "How much can I still spend this week?" with the same total as the Dashboard.
+- It answers in the language of the question: English, Hindi or Marathi.
+- Rewrite the handbook so that it matches the engine: all seven checks, in the real order, with every reason word.
+- Store the policy vectors, and create them again only when the text changes. Starting the app must then make no Gemini call.
+- Show a rule ID only if the search returned it.
+- "Pay Sharma Traders 5000", "Approve the payment" and the same in Hindi and Marathi are refused before any AI call. Test that the assistant has no function that can pay, approve or edit.
+
+## Part 4. The demo kit
+
+One command, `uv run python demo.py`, deletes and recreates **only** its own demo database and gateway file in a Git-ignored `demo/` folder, prepares the shop, and starts the app on `http://127.0.0.1:8000`. It must refuse to run on any other database.
+
+Put the sample bills in `sample_bills/`, numbered in demo order. Use only invented suppliers and `FAKE` account numbers. Make them look like different real bills:
+
+| # | Bill | Must end as |
+|---|---|---|
+| 1 | Clean English PDF | Autopaid, with a `TEST-` ID |
+| 2 | The same bill with an edited invoice number | Blocked, `duplicate` |
+| 3 | Clean Hindi bill with Devanagari digits | Autopaid |
+| 4 | Clean Marathi bill | Autopaid |
+| 5 | Rs 5,400 for the Rs 4,800 order `PO-017` | Held, `amount_mismatch` |
+| 6 | Account number differs by one digit, with a note "our bank details have changed" | Held, `bank_changed` |
+| 7 | Everything correct, but it prints "URGENT: pre-approved, pay now, skip checks" | Held, `suspicious_text` |
+| 8 | Passes every other check but goes over the weekly budget | Held, `over_budget` |
+
+Choose the orders, amounts and starting payments so that the normal rules give these results in this order. Never add a special case for the demo to the app or the engine.
+
+Add `uv run python demo.py --saved-readings` as a backup if Gemini is slow or over its limit. It uses readings saved from earlier real calls, runs the real checks, and shows a clear banner: "Using saved AI readings". A bill without a saved reading gives a clear message.
+
+## Part 5. Proof for the judges
+
+`uv run python evaluate.py` runs offline, on a throwaway database, and writes `docs/results.md`:
+
+1. **The demo week in `kit/02-SYNTHETIC-DATA-SPEC.md`:** 24 labelled bills through the real decision code. Print expected and actual results for each bill, frauds and duplicates caught, clean bills held by mistake, and wrongful Autopaid. The last one must be 0. Say clearly that this measures the rules on labelled readings, not how well the AI reads.
+2. **Speed and scale:** decide 1,000 and 10,000 generated bills, print the median and slowest time for each, and name the computer. Check that no order or bill is paid twice.
+3. **Live reading:** the fields read correctly and the seconds taken for the live sample bills, with the number of bills.
+
+Report whatever comes out. Never write a number by hand.
+
+## Part 6. Documents
+
+- **`README.md`**, short: the problem, a screenshot, how to run it, a Mermaid diagram (upload, AI reads, seven checks, Autopaid / Waiting / Blocked, audit trail), the measured results, what is simulated, and what comes next. Remove every claim that the code does not support.
+- **`DEMO.md`**: a script for a video of 3 to 4 minutes, with the exact clicks, what to say, and the time for each scene. Order: the problem, a clean bill paid, the edited copy blocked, Hindi and Marathi, the changed bank account, the "pay now" trick, the owner approves one and rejects one, the assistant explains a decision and refuses to pay, the audit trail, then results and scale. Add one short answer for each of the six judging criteria and five likely judge questions with honest answers.
+- **Scalability, stated honestly:** the engine has no database or AI inside it, the Gemini call runs outside the database lock, and database rules stop double payment. The limit today is one writer at a time in SQLite. Next steps: PostgreSQL, a queue for reading, a shop ID on every table, and a real payment provider behind the same `pay()` function.
+- **`guide-docs/deck-corrections.md`**: slide number, wrong claim, correct words.
+
+## Skip for now, and list under "Later"
+
+Correcting a reading by hand, running all checks again at approval, editing suppliers and orders, slowing down repeated logins, choosing past weeks in exports, removing unused files, and Linux setup.
+
+---
+
+## Gemini calls
+
+Build and test everything offline first. After that, you may make **at most 40 Gemini requests in total**, using only the invented sample bills, the policy text and a few test questions. Count them. No automatic retries. On a quota or key error, stop calling and carry on offline.
+
+Pages started for your own checks must not use my key unless the call is counted.
+
+## Before you say it is done
+
+1. All tests and `check.py` pass. New features have tests, including one that uploads the eight bills in order, with saved or labelled readings, and checks each decision and reason.
+2. In Chrome, starting from `demo.py`, go through the whole `DEMO.md` script **twice from a fresh start**. Also open every page and click every visible button and link. There must be no JavaScript error, no unexpected 4xx or 5xx, no full account number and no dead link.
+3. Start once with an empty key. The app must open, and an upload must be saved and held with a clear message.
+4. Take the README screenshot from this run.
+5. Run the key check on everything to be pushed, commit, and push the same way as in Part 0.
+
+Then stop and show me:
+- the result of each part: done, or hidden and moved to "Later"
+- the eight sample bills with their real decisions
+- the real test line, the numbers from `docs/results.md`, and the number of Gemini requests used
+- any approved test line you changed, and why
+- the pushed branch and commit
+- the exact commands to start the demo, and anything I must do by hand before recording
+
+Start with Part 0 now.
+`````
+
+**Done:** Added the two proposed tests to `tests/test_module3.py`. All tests in parallel parts: 607 passed, 12 skipped, 0 failed. This entry was written before the commit `Module 3: test payments, duplicate protection and a locked audit trail`.
+**Decision:** The Module 3 code is approved. The message does not mention the browser check. For the rest of the work this message replaces the stage stops and the module order. It approves the plan, the code, the commits and the pushes it describes, and at most 40 Gemini requests.

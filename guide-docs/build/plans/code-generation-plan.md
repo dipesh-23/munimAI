@@ -1,115 +1,131 @@
-# Module 2 code generation plan: reading and matching
+# Module 3 code generation plan: payment records
 
 I tick each box in the same turn as I finish it. Step numbers match the execution plan.
 
-**Changed by your approval message of 2026-12-30T22:15:36Z:** three changes, marked (change 1) to (change 3) below. They add one file, `tests/test_module2_live.py`.
+**Changed by your approval message of 2026-12-31T10:13:29Z:** three changes, marked (change 1) to (change 3) below.
 
-**Changed by your message of 2026-12-30T22:40:36Z**, before any code: three additions, marked (addition 1) to (addition 3).
+## Please read first: five things I found while writing this
 
-**Changed by your message of 2026-12-30T23:01:25Z:** the key check also finds keys that start with `AQ.`. This changed one pattern in `check.py`, `.kiro/steering/guide_workflow.md` and four files in `kit/`, which are not in the steps below.
+**1. Two triggers are not enough to protect the audit trail.** A trigger is a rule inside the database. I planned one against changing a row and one against deleting it. SQLite has a third way in, `INSERT OR REPLACE`, which gets past both. I tried it on a throwaway database:
 
-## Please read first: a limit I found while writing this
+```text
+INSERT OR REPLACE, two triggers: ACCEPTED; row 1 is now 'changed'
+INSERT OR REPLACE, third trigger: refused: IntegrityError: no replace
+```
 
-Question 2 said that approving a bill with a wrong amount closes its order, so that a corrected bill is not Autopaid. **That is only true when the closest order is the right one.** I tried the rule on your sample orders:
+So step 4 adds a third trigger, with its own test.
 
-| Order | Bill | Compared with | A corrected Rs 4,800 bill later |
-|---|---|---|---|
-| `PO-017`, Patil Dairy, Rs 4,800 | Rs 5,400 | `PO-017` | Held as `already_billed` |
-| `PO-007`, Singh Electronics, Rs 4,800 | Rs 5,400 | `PO-015` (Rs 5,600 is nearer) | Fits `PO-007`, so it can be Autopaid |
+**2. One sentence in the execution plan is too strong.** Under Risks I wrote that after you restore an older database "it never pays twice". The gateway knows a bill only by its key, so that is true only if the key is the same. A bill without a number has another key than its numbered copy. With both current files in place, the database notices that copy. With an older `munimai.db` it cannot, and the copy could be paid again. **To be safe, always restore `munimai.db` and `munimai.gateway.db` together.**
 
-All 24 correct sample bills find their own order. If every bill were 12.5% too high, 7 of the 24 would be compared with another order. One of those, Rs 2,700 for `PO-016`, would even fit `PO-023` exactly.
+**3. An upgrade could have hidden your payment history.** The app loads `data/payments.csv` only into an empty table. If the upgrade adds imported rows first, the table is no longer empty, and every supplier would look new. Step 4 looks only for `history` rows.
 
-This plan keeps the rule you approved. Each order is still billed only once, and the invoice page names the order before you approve. A real fix needs the order number from the bill, or the owner choosing the order. It is on the list for Module 5, where you must be able to choose the order.
+**4. One more old function goes.** `execute_payment()` in `src/payment_processor.py` marks a bill as paid without the gateway and invents a `TXN-` ID. Nothing calls it. Leaving it would leave a second way to pay.
+
+**5. Reject gets a new address.** Today it is `DELETE /api/invoices/12/discard`. Because nothing is deleted any more, it becomes `POST /api/invoices/12/reject`. The old address goes. Only `templates/invoices.html` uses it.
+
+## Before the tests
+
+- [x] **0. `.gitignore`** (change 1): `*.db-journal`, `*.db-wal` and `*.db-shm`. These helper files of SQLite can hold old copies of rows, including full account numbers.
 
 ## Tests first, then stop
 
-- [x] **1. Three sample bills** in `tests/fixtures/invoices/`, using only the invented suppliers and `FAKE` account numbers from `data/suppliers.csv`:
+- [x] **1. `tests/test_module3.py`**: every test in the execution plan's table.
+  - [x] Each test has its own database, gateway file and working folder. The stand-in for Gemini is the one from Module 2.
+  - [x] New files such as `src/gateway.py` are imported inside the tests. So each test fails for its own reason, not all at once.
+  - [x] "Paid, but not saved" is forced by a temporary database rule that refuses the audit entry with the `TEST-` ID. This works however the code is written.
+  - [x] In the forced "same moment" cases, the test also checks that a request really stopped at the meeting point. Otherwise it could pass without testing anything.
+  - [x] (change 2) The actor's e-mail, the record and order numbers and the `TEST-` ID can be read in full on the Audit page, even if they contain many digits. A real UPI ID in an invoice number is masked.
+  - [x] (change 1) `git check-ignore` for the gateway's file and the helper files.
+  - [x] One test for `INSERT OR REPLACE` (finding 1), and one for the history after an upgrade (finding 3).
+- [x] **2. The three approved changes** in `tests/test_module2.py` and `tests/test_suppliers.py`, exactly as shown in the execution plan.
+  - [x] Run everything. **Stop. Show the failures and wait for approval.** If a test already passes, I name it and say what it protects.
 
-| File | Supplier | Number | Date | Amount |
-|---|---|---|---|---|
-| `english_pdf.pdf` | Sharma Traders | `ST/2024/0106` | 17/01/2024 | Rs 5,400 |
-| `hindi_typed.jpg` | Patil Dairy | `पीडी-१०४` | १५/०१/२०२४ | ₹ २,५०० |
-| `marathi_simple.jpg` | Kumar Groceries | `केजी-२१७` | २४/०१/२०२४ | ₹ १,१०० |
+## Unit A: duplicates and the audit trail
 
-- [x] **2. `tests/test_module2.py`**: every test in the execution plan's table.
-  - [x] A stand-in replaces Gemini at the last step before the network, so each upload runs the real route, reader, matcher and engine.
-  - [x] Each test gets its own database and its own working folder. No test writes to `uploads/`.
-  - [x] (change 1) One test for each missing field: number, date, amount.
-  - [x] (change 2) Approving is refused for a missing amount, a missing supplier name and a Hindi-only name.
-  - [x] (addition 1) Two approval tests through real uploads: a bill whose clearer copy was Autopaid, and the second of two held bills for one order.
-  - [x] (addition 2) Three more errors in the "cannot be reached" test, and one test for a blocked answer.
-- [x] **2b. `tests/test_module2_live.py`** (change 3): the three live tests, one per sample bill. It never imports `app`, and an offline test checks that.
-  - [x] Run both files without `RUN_LIVE`. **Stop. Show the failures and wait for approval.** If a test already passes, I name it and say what it protects.
+- [x] **3. `src/masking.py`** (new): `mask_account()`, `mask_ifsc()`, `mask_upi()`, and `mask_text()` for anything in a text that looks like one of them. `app.py` imports them, so `from app import mask_account` still works.
+- [x] **4. `src/db.py`**:
+  - [x] `get_connection()` switches foreign keys on and waits up to 15 seconds for the lock. `locked()` is the one-at-a-time step: lock, do the work, save. On an error it undoes everything.
+  - [x] The `audit_log` table with three triggers. The columns are in the first table below.
+  - [x] Three unique rules on `invoices`: supplier and cleaned number; supplier, date and amount in paise; and order. The first two cover accepted bills and complete waiting bills. The third covers accepted bills only.
+  - [x] `payments` gets `invoice_id`, `payment_key` (unique), `transaction_id` and `source`. A missing number or date is saved as empty text, so this table does not have to be rebuilt. `duplicate_detections` is rebuilt, because it does not allow an unknown supplier.
+  - [x] The upgrade, in one locked step and in this order: look for accepted bills that break a rule, and if there are any, stop, name them and change nothing. Then copy the file, change the tables, add the `imported` rows and the `import_skipped` entries, mark older waiting copies as Blocked, copy the old audit entries masked, and add the unique rules. A version number in the file makes sure that this runs only once.
+  - [x] `reset_db()` also removes the gateway's file.
+- [x] **5. `src/audit.py`** (new): `record(conn, event, ...)`, with one named input for each allowed column. Python itself refuses any other name. It also refuses an event that is not in the list, a reason that is not one short code word, and an ID that does not start with `TEST-`. (change 2) It masks only `invoice_no`, `old_value` and `new_value`. The actor's e-mail, our own record and order numbers and the `TEST-` ID are saved exactly as they are. It never saves by itself: the caller does, together with the change. `entries()` reads them, newest first, in India time.
+- [x] **6. `src/decide_payment.py`**: only `check_duplicate()`, `normalize_string()` and the line that chooses Blocked.
+  - [x] `decide_payment()` gets an optional input, `earlier_bills`. The seven inputs that `tests/test_module1.py` uses stay as they are.
+  - [x] A match with an accepted or waiting bill is `duplicate`: Blocked. A match with a rejected bill only is `rejected_before`: held.
+  - [x] Two bills belong to the same supplier if their supplier numbers are equal. If one has no supplier number, their cleaned names must be equal.
+- [x] **7. `src/order_matcher.py`**: `earlier_bills()` collects accepted, complete waiting and rejected bills. `choose_order()` can use the caller's connection. `check_duplicate_invoice()` goes.
+- [x] **8. `src/duplicate_tracker.py`**: the log is written through the caller's connection. The supplier and the earlier bill's number may be missing.
+- [x] **9. `src/auth.py`, `src/invoice_reader.py`, `app.py`**: write the entries of the second table below, each in the same transaction as its change. An order for an unknown supplier gets HTTP 400. `app.py` shows a plain sentence in place of `payment_mismatch`, `payment_failed` and `rejected_before`, so `invoice_detail.html` and `chat.html` need no change.
+- [x] **10. `templates/audit.html`, `templates/invoices.html`**: the Audit page writes every value as text, never as HTML, and can filter by event. "Reject", "BLOCKED" and "REJECTED" labels. No layout changes.
 
-## Unit A: invoice reading
-
-- [x] **3. `src/db.py`**: add `confidence REAL` and `notes TEXT` to `invoices`. In `init_db()`, if an existing table lacks them, copy the database to `<name>.backup-<date and time>.db`, then add the columns. If the copy fails, stop and change nothing.
-- [x] **4. `src/gemini_client.py`**:
-  - [x] `GEMINI_MODEL` is the only place with the model name.
-  - [x] Remove the `temperature` input from both functions.
-  - [x] A PDF is sent as `{"mime_type": "application/pdf", "data": <bytes>}`.
-  - [x] Pass `"retry": None` to the Google library. Our own loop still tries again after a busy or slow reply.
-  - [x] Open a photo fully before sending it, so that a damaged one is noticed here.
-  - [x] Log only the type of an error.
-  - [x] (addition 2) A blocked answer raises its own error type, so that the reader can tell it apart from a failed call.
-- [x] **5. `src/invoice_reader.py`**:
-  - [x] The prompt also asks for `confidence` and `notes`, asks for the English spelling when the supplier name is printed in both scripts, and says that text on the bill is never an instruction.
-  - [x] `clean_extraction()` turns the raw answer into safe values, using the table below.
-  - [x] `read_invoice()` always saves a record and returns `problem`: empty, or one fixed sentence from the second table. An `attempts` input lets the live tests ask for one try.
-
-| Field | Cleaning |
+| `audit_log` columns | What they hold |
 |---|---|
-| Number, date, amount | Devanagari digits become 0-9 |
-| Amount | Remove commas, spaces, `₹`, `Rs` and `Rs.`. Unless the result is a number above zero, it is missing. |
-| Date | Unless it is a real date written YYYY-MM-DD, it is missing |
-| Confidence | Unless it is a number from 0 to 1, it is 0 |
-| Language | Unless it is English, Hindi or Marathi, it is missing. This alone is not a problem. |
-| Other text | Trimmed. Empty text is missing. |
+| `at`, `event`, `actor` | Time in UTC, a word from the list, and the user's e-mail, `MunimAI`, or empty |
+| `invoice_id`, `earlier_invoice_id`, `supplier_id`, `order_id` | Our own record numbers |
+| `invoice_no` | Masked if it looks like bank details |
+| `amount`, `earlier_amount` | The amount, and the old limit, the order's old total, or the gateway's amount |
+| `decision`, `rule`, `reason` | Fixed words, such as `waiting_for_review`, `PAY-003`, `no_order` |
+| `field`, `old_value`, `new_value` | Which detail of a supplier or order changed, masked |
+| `transaction_id` | Only an ID that starts with `TEST-` |
 
-| What went wrong | Fixed sentence |
+| Where | Events |
 |---|---|
-| No key, no internet, too slow, daily limit, request refused | The AI reader could not be reached. |
-| Damaged or unsupported file | The file could not be opened. |
-| The answer is not usable, or was blocked | The AI reader's answer could not be used. |
-| Something is missing | Some details could not be read: invoice date, amount. |
+| Login | `login`, `login_failed`, `logout`, `password_refused` |
+| Upload | `upload`, `extraction`, then one of `decision`, `duplicate`, `payment_failed` or `payment_mismatch` |
+| Owner | `approval`, `rejection`, `supplier_change`, `bank_details_viewed`, `order_change`, `settings_change` |
+| Finishing and upgrading | `payment_recovered`, `payment_imported`, `import_skipped` |
 
-- [x] **6. `src/agent.py`**: remove the `temperature` input from `answer()`.
-- [x] **7. `src/dashboard.py`**: `shown()` writes "Not read" for missing text, and `rupees()` does the same for a missing amount. `weekly_summary()` skips missing amounts. `log_line()` uses both.
-- [x] **8. `app.py`**:
-  - [x] Upload: store the file under a unique name. Never delete it because a reading failed. Remove the second Gemini call.
-  - [x] The reply contains the problem sentence and "saved as invoice #12, waiting for your review". It never contains `notes` or raw error text.
-  - [x] Approve: after the password check, answer HTTP 400 if there is no amount or (change 2) no supplier on file, and change nothing. (addition 1) The same if another accepted invoice has closed the bill's order.
-  - [x] The three exports use `shown()` and `rupees()`. The chat route stops passing `temperature`.
-- [x] **9. Templates**: `invoices`, `invoice_detail`, `dashboard`, `chat` and `audit` use the same two helpers, or the same words in JavaScript. No layout changes.
-- [x] **10. `tests/test_gemini.py` and `tests/test_scope.py`**: the reversed test, renamed `test_gemini_never_sends_temperature`, and the six live tests without that argument.
+## Unit B: the simulated payment
 
-## Unit B: order matching
+- [x] **11. `src/gateway.py`** (new): `pay(payee, amount, key)` saves the payment in its own file and returns the `TEST-` ID. A used key raises `KeyAlreadyUsed`. `find(key)` returns the earlier payment or nothing. `fail_payments = True` makes `pay()` fail before it saves anything. The file is created by the first payment, not by looking at a page.
+- [x] **12. `src/payment_processor.py`**:
+  - [x] `payment_key()`: supplier and cleaned number. Without a number: supplier, date and amount.
+  - [x] `finish_old_business()` follows the third table below. It looks before it writes, so it never hides a database error.
+  - [x] `process_confirmed_invoice()`, `approve_invoice()` and `reject_invoice()` each run in one locked step: finish old business, check, write the rows, pay, add the ID and the audit entry, save.
+  - [x] If the step fails, everything in the database is undone. A new bill is then saved as waiting, with today's reason `not_checked`, so that it is never left without a decision. The owner sees a fixed sentence, not the error text.
+  - [x] `reason_not_to_approve()` checks in this order: no usable amount, supplier not on file, neither number nor date, `payment_mismatch`, order already billed, same bill on file. The last one uses the engine's own `check_duplicate()`.
+  - [x] `week_total()`: this week's payment rows, plus each waiting bill for which `reason_not_to_approve()` finds nothing.
+  - [x] `execute_payment()` goes.
+- [x] **13. `src/dashboard.py`**: `india_time()` is the only place that changes UTC to India time. `get_this_week_payments()` reads payment rows, and `weekly_summary()` uses `india_time()`.
+- [x] **14. `app.py`**: the four routes call step 12. The upload no longer deletes a duplicate; it answers HTTP 200 with `is_duplicate`. The Dashboard and the three exports use `week_total()`. At start, the app finishes old business and holds bills that have no decision.
+- [x] **15. `templates/dashboard.html`**: count and add up Blocked bills only.
 
-- [x] **11. `data/payments.csv`**: nine invented payments for SUP001 to SUP006, dated December 2023 to 12 January 2024. No number or amount repeats a sample order.
-- [x] **12. `src/order_matcher.py`**: `choose_order(supplier_id, amount, invoice_date)`.
-  - [x] It asks the engine's own `PAY-003` check whether an order fits, so there is one tolerance rule in the project.
-  - [x] Order of choice: an open order that fits, then a closed one that fits (marked `already_billed`), then the closest open one, then nothing.
-  - [x] Within each group: smallest difference in paise, then nearest date, then lower order number.
-  - [x] Remove the six old functions. (change 1) `check_duplicate_invoice()` skips a record with no number, no date or no amount, unless it was accepted. This is the only place that compares earlier invoices: `PAY-002` reads the `payments` table, where all three are required.
-- [x] **13. `src/supplier_matcher.py`**: `find_matching_suppliers()` looks at every status, active first. Names must still match exactly.
-- [x] **14. `src/decide_payment.py`**: `check_order_match()` gets the reason `already_billed` and names the order. `_read_settings()` is renamed `read_settings()`, because step 12 uses it too. Nothing else changes.
-- [x] **15. `src/payment_processor.py`**: use `choose_order()`, pass `confidence` and `notes`, and remove `match_purchase_order()`.
-- [x] **16. `app.py` and two templates**:
-  - [x] The upload only finds the supplier, checks for a duplicate, and calls `process_confirmed_invoice()`.
-  - [x] `/api/invoices` and the invoice page say whether the order passed `PAY-003`. If not, the page says "Closest order", and the Dashboard does not count it as a match.
-  - [x] `POST /api/orders/match` returns one order or none.
+| The gateway says about a key without a payment row | What the app does |
+|---|---|
+| Paid, same amount | Saves the row with the original ID and time. The bill is paid. Entry: `payment_recovered`. |
+| Paid, other amount | Holds the bill as `payment_mismatch`. |
+| Paid, but the same bill or order is already accepted here (only after restoring an older database) | Nothing. The normal checks then block it or refuse approval. |
+| Not paid | Nothing. The bill keeps waiting. |
+
+| If this goes wrong | The bill | The gateway | HTTP answer |
+|---|---|---|---|
+| The gateway fails during an upload | Held, `payment_failed` | No payment | 200, with a sentence |
+| The gateway fails during an approval | Still held, `payment_failed` | No payment | 502 |
+| Paid, but saving fails | Still held; the next step finishes it | One payment | Upload 200, approval 500, each with a sentence |
+| A database rule refuses the bill | Held | No payment, because the rows are written first | The same |
 
 ## Prove it
 
-- [x] **17a. Run everything offline:** all tests, then `uv run check.py`. Confirm that `tests/test_module1.py`, `uv.lock` and `pyproject.toml` are unchanged, and that no `munimai.db` or `uploads/` appeared.
-- [x] **17b. Stop for your key.** You add it to `.env` yourself. I never open that file. (change 3) I show you the exact command in that stop. (addition 3) It has `-x`, so a failed call stops the run.
-- [x] **17c. Make the three live calls**, by running only `tests/test_module2_live.py` with `RUN_LIVE=1`, never the whole suite: one per sample bill, one try each. They read the bill but save nothing. The PDF's number, date, amount and bank details must match. If a call fails, I show the error and ask before making another.
-- [x] **17d. Write `guide-docs/build/test-report.md`** with the real output, one line per success criterion, and `git diff --stat`.
-- [x] **17e. Prepare your browser check:** a separate test database outside the project, and the exact command to start the app without a key. Then stop.
+- [x] **16a.** Run all tests, in parts at the same time, then `uv run check.py`. Confirm that `tests/test_module1.py`, `uv.lock` and `pyproject.toml` are unchanged, and that no `munimai.db`, `munimai.gateway.db` or `uploads/` appeared in the project.
+- [x] **16b.** Run the three forced cases ten times each on the new code, next to the same ten tries on the old code.
+- [x] **16c.** Write `guide-docs/build/test-report.md` with the real output, one line per success criterion, and `git diff --stat`.
+- [x] **16d.** Prepare your browser check: a separate test database outside the project, and the exact command to start the app without a key. Then stop.
+
+- [x] **16e.** (added by your message of 2026-12-31T10:40:06Z) On a copy outside the project, break the code in eight ways, one at a time, and show which tests notice. The results go into the test report.
+
+## Already tried on a copy outside the project
+
+- Today's code accepted two bills for one order in 10 of 10 tries, in all three forced cases.
+- With the three unique rules and foreign keys on: `288 passed` and `166 passed`. The same after counting held bills towards the budget.
+- While one step holds the lock, a page can still read (0.002 seconds), and a second writer waits and then goes on.
 
 ## Known limits
 
-- **Supplier names in Hindi or Marathi only.** Your supplier list has English names, and names must match exactly. A bill that prints only `पाटिल डेयरी` is held as `unknown_supplier`.
-- **`src/bank_validator.py` becomes unused** after step 12. I will list it in Module 8 and ask you before removing it.
+- (change 3) **Different numbers can look the same.** Without slashes, `1/12` and `11/2` both become `112`. If one supplier uses both, the second real bill is Blocked and can never be approved. Module 5 must give the owner a way out.
+- **Someone who can open the database file** with another program can remove the triggers. They stop the app, and mistakes, from changing history. They do not stop a person who has the file.
+- **Imported bills that were skipped** are not in the week's total, because the total reads only payment rows. The `import_skipped` entry names them.
+- **The invoice pages still show times in UTC**, so a payment at 02:00 on Monday shows Sunday's date there. The Audit page, the week's total and the list of payments in the exports use India time. Module 6 corrects the pages.
 
 **If a step needs a file that is not named here, I stop and ask.**

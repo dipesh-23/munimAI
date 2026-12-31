@@ -80,8 +80,8 @@ def _rupees(paise: int) -> str:
 
 
 def normalize_string(s: str) -> str:
-    """An invoice number for comparison: lowercase, no spaces, no hyphens."""
-    return re.sub(r"[\s\-]+", "", _text(s).lower())
+    """An invoice number for comparison: lowercase, no spaces, no hyphens, no slashes."""
+    return re.sub(r"[\s\-/]+", "", _text(s).lower())
 
 
 def _bank_text(value: Any) -> str:
@@ -170,30 +170,64 @@ def check_fail_safe(
     return _passed("FAIL_SAFE", "All needed values are present.")
 
 
-def check_duplicate(invoice: Dict[str, Any], earlier_payments: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """PAY-002: this bill was not paid before. It fails only on a real match."""
+def _same_supplier(invoice: Dict[str, Any], earlier: Dict[str, Any]) -> bool:
+    """The same supplier number. If one bill has none: the same name, without case, spaces and punctuation."""
+    ours, theirs = _text(invoice.get("supplier_id")), _text(earlier.get("supplier_id"))
+    if ours and theirs:
+        return ours == theirs
+    name, other_name = [re.sub(r"[\s\-/.,]+", "", _text(bill.get("supplier_name")).lower()) for bill in (invoice, earlier)]
+    return name != "" and name == other_name
+
+
+def _what_is_the_same(invoice: Dict[str, Any], earlier: Dict[str, Any]) -> Optional[str]:
+    """What makes an earlier bill or payment of the same supplier the same bill, or None."""
+    number = normalize_string(invoice.get("invoice_no"))
+    if number and normalize_string(earlier.get("invoice_no")) == number:
+        return "invoice number"
+    amount, invoice_date = _invoice_paise(invoice), _date(invoice.get("invoice_date"))
+    if (amount is not None and invoice_date is not None
+            and _paise(earlier.get("amount")) == amount and _date(earlier.get("invoice_date")) == invoice_date):
+        return "date and amount"
+    return None
+
+
+def check_duplicate(
+    invoice: Dict[str, Any],
+    earlier_payments: List[Dict[str, Any]],
+    earlier_bills: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    PAY-002: this bill was not paid, accepted, held or rejected before.
+
+    It fails only on a real match. The reason is "duplicate" if the bill was paid or is
+    still on file, and "rejected_before" if the owner rejected it. The result then also
+    has "earlier_invoice_id", the record number of the first one, if there is one.
+    """
     rule = "PAY-002"
+    same_bills = [(bill, _what_is_the_same(invoice, bill)) for bill in earlier_bills or [] if _same_supplier(invoice, bill)]
+    same_bills = [(bill, same) for bill, same in same_bills if same]
+
+    for bill, same in same_bills:
+        if bill["status"] != "rejected":
+            check = _failed(rule, "duplicate", f"Invoice #{bill['invoice_id']} from this supplier has the same {same}.")
+            return {**check, "earlier_invoice_id": bill["invoice_id"]}
+
     supplier_id = _text(invoice.get("supplier_id"))
+    for payment in earlier_payments if supplier_id else []:
+        same = _what_is_the_same(invoice, payment) if _text(payment.get("supplier_id")) == supplier_id else None
+        if same:
+            check = _failed(rule, "duplicate", f"This supplier was already paid for a bill with the same {same}.")
+            return {**check, "earlier_invoice_id": payment.get("invoice_id")}
+
+    for bill, same in same_bills:
+        check = _failed(rule, "rejected_before", f"You rejected invoice #{bill['invoice_id']}, which has the same {same}.")
+        return {**check, "earlier_invoice_id": bill["invoice_id"]}
+
     if not supplier_id:
         return _not_checked(rule, "The supplier is unknown, so earlier payments cannot be compared.")
-
-    number = normalize_string(invoice.get("invoice_no"))
-    amount = _invoice_paise(invoice)
-    invoice_date = _date(invoice.get("invoice_date"))
-
-    for payment in earlier_payments:
-        if _text(payment.get("supplier_id")) != supplier_id:
-            continue
-        if number and normalize_string(payment.get("invoice_no")) == number:
-            return _failed(rule, "duplicate", "This supplier was already paid for the same invoice number.")
-        if (amount is not None and invoice_date is not None
-                and _paise(payment.get("amount")) == amount
-                and _date(payment.get("invoice_date")) == invoice_date):
-            return _failed(rule, "duplicate", "This supplier was already paid the same amount for the same date.")
-
-    if not number or amount is None or invoice_date is None:
+    if not normalize_string(invoice.get("invoice_no")) or _invoice_paise(invoice) is None or _date(invoice.get("invoice_date")) is None:
         return _not_checked(rule, "The number, date or amount is unreadable, so earlier payments cannot be compared.")
-    return _passed(rule, "No earlier payment matches.")
+    return _passed(rule, "No earlier payment or bill matches.")
 
 
 def check_supplier(invoice: Dict[str, Any], supplier: Dict[str, Any]) -> Dict[str, Any]:
@@ -332,6 +366,7 @@ def decide_payment(
     week_spent: float,
     config: Optional[Dict[str, Any]],
     today: str,
+    earlier_bills: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Decide whether an invoice is Autopaid, held for the owner, or blocked.
@@ -347,6 +382,8 @@ def decide_payment(
         week_spent: This week's total in rupees, without this invoice
         config: The shop row, with the five limits, or None if it is missing
         today: Today's date in India, as YYYY-MM-DD
+        earlier_bills: The other bills on file, each with a status: "accepted",
+            "waiting" or "rejected"
 
     Returns:
         decision ("autopaid", "waiting_for_review" or "blocked"), decided_by (a rule
@@ -357,7 +394,7 @@ def decide_payment(
 
     checks = [
         check_fail_safe(invoice, week_spent, settings, today),
-        check_duplicate(invoice, earlier_payments),
+        check_duplicate(invoice, earlier_payments, earlier_bills),
         check_supplier(invoice, supplier),
         check_bank_details(invoice, supplier),
         check_order_match(invoice, order, settings),
@@ -371,7 +408,7 @@ def decide_payment(
 
     for check in checks:
         if not check["passed"] and check["reason"] != NOT_CHECKED:
-            outcome = BLOCKED if check["rule"] == "PAY-002" else HOLD
+            outcome = BLOCKED if check["reason"] == "duplicate" else HOLD
             return _decision(outcome, check["rule"], check["reason"], checks)
 
     return _decision(HOLD, "FAIL_SAFE", NOT_CHECKED, checks)

@@ -844,21 +844,33 @@ def test_a_clearer_copy_of_an_incomplete_held_bill_is_accepted(owner, gemini, fi
     assert decision_of(rows[1]) == ("autopaid", "AUTO-001", None)
 
 
+def assert_copy_is_blocked(reply, first, payments_before):
+    """Module 3: the copy is never paid, and stays as a Blocked record with its file."""
+    assert reply.status_code == 200, told(reply)
+    assert reply.get_json()["decision"] == "blocked"
+    assert reply.get_json()["is_duplicate"] is True
+    rows = invoices()
+    assert [row["invoice_id"] for row in rows] == [first, first + 1]
+    assert decision_of(rows[1]) == ("blocked", "PAY-002", "duplicate")
+    assert rows[1]["paid_at"] is None and rows[1]["transaction_id"] is None
+    assert rows[1]["file_name"] in stored_files()
+    assert run_sql("SELECT * FROM payments") == payments_before
+
+
 @pytest.mark.parametrize("field", MISSING_FIELDS)
 def test_a_copy_is_refused_if_the_incomplete_bill_was_accepted(owner, gemini, field):
     """Change 1"""
-    save_record(decision="autopaid", **{field: None})
+    first = save_record(decision="autopaid", **{field: None})
+    payments_before = run_sql("SELECT * FROM payments")
     reply = upload(owner, gemini, bill())
-    assert reply.status_code == 400, told(reply)
-    assert reply.get_json().get("is_duplicate") is True
-    assert len(invoices()) == 1
+    assert_copy_is_blocked(reply, first, payments_before)
 
 
 def test_a_copy_of_a_complete_held_bill_is_still_refused(owner, gemini):
-    save_record()
+    first = save_record()
+    payments_before = run_sql("SELECT * FROM payments")
     reply = upload(owner, gemini, bill())
-    assert reply.status_code == 400
-    assert reply.get_json()["is_duplicate"] is True
+    assert_copy_is_blocked(reply, first, payments_before)
 
 
 # ============================================================

@@ -4,7 +4,6 @@ from flask import Flask, render_template, request, jsonify, redirect, url_for, m
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
-import json
 import logging
 
 # Configure logging
@@ -14,10 +13,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+from src.audit import entries as audit_entries, record
 from src.db import get_connection, init_db, load_all_data
 from src.auth import login, get_session_user, delete_session, verify_password, get_user, hash_password
 from src.dashboard import rupees, shown
-from src.payment_processor import order_matches
+from src.masking import mask_account, mask_upi
+from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, sentence_for, week_total
 
 # Import RAG functions
 from src.rag import get_policy, search as search_policy, found_rule_ids
@@ -29,10 +30,18 @@ app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON respon
 app.jinja_env.filters.update(shown=shown, rupees=rupees)
 
 SHOP_SETTINGS_MISSING = "Shop settings are missing. Restart the app to load them from data/shop.csv."
+UNKNOWN_SUPPLIER = "This supplier is not in your supplier list. Add the supplier first."
 
-# Initialize database on startup
+# Initialize database on startup. An upgrade that cannot be done safely stops the app here.
 init_db()
 load_all_data()
+
+# Save test payments that were made but not saved, and hold bills that have no decision yet.
+# Each later step tries this again, so a problem here does not have to stop the app.
+try:
+    finish_after_restart()
+except Exception as e:
+    logger.error("Finishing old business failed: %s", type(e).__name__)
 
 # Load payment policy on startup (embeds rules once)
 logger.info("Loading payment policy...")
@@ -77,21 +86,24 @@ def require_login():
     pass  # This is a manual check in each route
 
 
-def mask_account(account_no: str) -> str:
-    """Mask account number: show last 4 digits only."""
-    if not account_no or len(account_no) < 4:
-        return "****"
-    return "XXXXXX" + account_no[-4:]
+def password_is_right(conn, user, password, **about):
+    """
+    Check the owner's password again. A wrong one leaves an audit entry.
+    
+    about: which bill or supplier it was for, in the fields of record()
+    """
+    row = conn.execute("SELECT password_hash FROM users WHERE email = ?", (user,)).fetchone()
+    if row and verify_password(password, row["password_hash"]):
+        return True
+    record(conn, "password_refused", actor=user, **about)
+    conn.commit()
+    return False
 
 
-def mask_upi(upi_id: str) -> str:
-    """Mask UPI ID: show first 2 chars and domain."""
-    if not upi_id:
-        return ""
-    parts = upi_id.split("@")
-    if len(parts) != 2:
-        return "XX@" + parts[0] if parts else ""
-    return parts[0][:2] + "***@" + parts[1]
+def supplier_on_file(conn, supplier_id):
+    """The supplier number if it is in the supplier list, otherwise None."""
+    row = conn.execute("SELECT supplier_id FROM suppliers WHERE supplier_id = ?", (supplier_id,)).fetchone()
+    return row["supplier_id"] if row else None
 
 
 # ============================================================
@@ -121,8 +133,10 @@ def api_login():
         return jsonify({"error": "Email and password required"}), 400
 
     conn = get_connection()
-    session_id = login(conn, email, password)
-    conn.close()
+    try:
+        session_id = login(conn, email, password)
+    finally:
+        conn.close()
 
     if not session_id:
         return jsonify({"error": "Invalid email or password"}), 401
@@ -138,8 +152,10 @@ def api_logout():
     session_id = request.cookies.get("session_id")
     if session_id:
         conn = get_connection()
-        delete_session(conn, session_id)
-        conn.close()
+        try:
+            delete_session(conn, session_id)
+        finally:
+            conn.close()
 
     resp = make_response(jsonify({"success": True}))
     resp.set_cookie("session_id", "", expires=0)
@@ -174,7 +190,13 @@ def audit_page():
     if not user:
         return redirect(url_for("login_page"))
 
-    return render_template("audit.html")
+    conn = get_connection()
+    try:
+        entries = audit_entries(conn)
+    finally:
+        conn.close()
+
+    return render_template("audit.html", entries=entries)
 
 
 @app.route("/api/settings", methods=["GET"])
@@ -221,9 +243,12 @@ def api_update_autopay_limit():
     
     try:
         # There is one shop row. If it is missing, say so: never invent the other limits.
-        cursor.execute("UPDATE shop SET autopay_limit = ?", (autopay_limit,))
-        if cursor.rowcount == 0:
+        before = cursor.execute("SELECT autopay_limit FROM shop LIMIT 1").fetchone()
+        if before is None:
             return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
+        cursor.execute("UPDATE shop SET autopay_limit = ?", (autopay_limit,))
+        record(conn, "settings_change", actor=user, field="autopay_limit", amount=autopay_limit,
+               earlier_amount=before["autopay_limit"])
         
         conn.commit()
         
@@ -263,9 +288,12 @@ def api_update_weekly_budget():
     
     try:
         # There is one shop row. If it is missing, say so: never invent the other limits.
-        cursor.execute("UPDATE shop SET weekly_budget = ?", (weekly_budget,))
-        if cursor.rowcount == 0:
+        before = cursor.execute("SELECT weekly_budget FROM shop LIMIT 1").fetchone()
+        if before is None:
             return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
+        cursor.execute("UPDATE shop SET weekly_budget = ?", (weekly_budget,))
+        record(conn, "settings_change", actor=user, field="weekly_budget", amount=weekly_budget,
+               earlier_amount=before["weekly_budget"])
         
         conn.commit()
         
@@ -328,28 +356,26 @@ def api_get_supplier_details(supplier_id):
     if not password:
         return jsonify({"error": "Password required to view full details"}), 400
 
-    # Verify password
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-    row = cursor.fetchone()
+    try:
+        if not password_is_right(conn, user, password, supplier_id=supplier_on_file(conn, supplier_id)):
+            return jsonify({"error": "Incorrect password"}), 401
 
-    if not row or not verify_password(password, row["password_hash"]):
+        # Get full supplier details
+        supplier_row = conn.execute("""
+            SELECT supplier_id, name, account_no, ifsc, upi_id, status
+            FROM suppliers
+            WHERE supplier_id = ?
+        """, (supplier_id,)).fetchone()
+
+        if not supplier_row:
+            return jsonify({"error": "Supplier not found"}), 404
+
+        # Saved before the details leave the server. If it cannot be saved, nothing is shown.
+        record(conn, "bank_details_viewed", actor=user, supplier_id=supplier_row["supplier_id"])
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Incorrect password"}), 401
-
-    # Get full supplier details
-    cursor.execute("""
-        SELECT supplier_id, name, account_no, ifsc, upi_id, status
-        FROM suppliers
-        WHERE supplier_id = ?
-    """, (supplier_id,))
-    
-    supplier_row = cursor.fetchone()
-    conn.close()
-
-    if not supplier_row:
-        return jsonify({"error": "Supplier not found"}), 404
 
     return jsonify({
         "success": True,
@@ -385,71 +411,48 @@ def api_edit_supplier():
     if not password:
         return jsonify({"error": "Password required to change supplier details"}), 400
 
-    # Verify password
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-    row = cursor.fetchone()
+    try:
+        if not password_is_right(conn, user, password, supplier_id=supplier_on_file(conn, supplier_id)):
+            return jsonify({"error": "Incorrect password"}), 401
 
-    if not row or not verify_password(password, row["password_hash"]):
-        conn.close()
-        return jsonify({"error": "Incorrect password"}), 401
+        # Check if editing or adding
+        cursor.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,))
+        existing = cursor.fetchone()
 
-    # Check if editing or adding
-    cursor.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,))
-    existing = cursor.fetchone()
+        if existing:
+            # One audit entry for each changed detail. record() masks the bank details.
+            new_values = {"name": name, "account_no": account_no, "ifsc": ifsc, "upi_id": upi_id}
+            for field, new in new_values.items():
+                old = existing[field] or ""
+                if old != new:
+                    record(conn, "supplier_change", actor=user, supplier_id=supplier_id, field=field,
+                           old_value=old, new_value=new)
 
-    if existing:
-        # Editing: write audit log for changed fields
-        changes = []
-        if existing["name"] != name:
-            changes.append(("name", existing["name"], name))
-        if existing["account_no"] != account_no:
-            changes.append(("account_no", mask_account(existing["account_no"]), mask_account(account_no)))
-        if existing["ifsc"] != ifsc:
-            changes.append(("ifsc", existing["ifsc"], ifsc))
-        if (existing["upi_id"] or "") != upi_id:
-            changes.append(("upi_id", mask_upi(existing["upi_id"] or ""), mask_upi(upi_id)))
-
-        for field, old, new in changes:
+            # Update supplier
             cursor.execute(
                 """
-                INSERT INTO supplier_changes (changed_at, supplier_id, field, old_masked, new_masked, changed_by)
-                VALUES (?, ?, ?, ?, ?, ?)
+                UPDATE suppliers
+                SET name = ?, account_no = ?, ifsc = ?, upi_id = ?
+                WHERE supplier_id = ?
                 """,
-                (datetime.utcnow().isoformat(), supplier_id, field, old, new, user),
+                (name, account_no, ifsc, upi_id or None, supplier_id),
             )
+        else:
+            # Adding new supplier
+            cursor.execute(
+                """
+                INSERT INTO suppliers (supplier_id, name, account_no, ifsc, upi_id, status)
+                VALUES (?, ?, ?, ?, ?, 'active')
+                """,
+                (supplier_id, name, account_no, ifsc, upi_id or None),
+            )
+            record(conn, "supplier_change", actor=user, supplier_id=supplier_id, field="created", new_value=name)
 
-        # Update supplier
-        cursor.execute(
-            """
-            UPDATE suppliers
-            SET name = ?, account_no = ?, ifsc = ?, upi_id = ?
-            WHERE supplier_id = ?
-            """,
-            (name, account_no, ifsc, upi_id or None, supplier_id),
-        )
-    else:
-        # Adding new supplier
-        cursor.execute(
-            """
-            INSERT INTO suppliers (supplier_id, name, account_no, ifsc, upi_id, status)
-            VALUES (?, ?, ?, ?, ?, 'active')
-            """,
-            (supplier_id, name, account_no, ifsc, upi_id or None),
-        )
-
-        # Audit log for new supplier
-        cursor.execute(
-            """
-            INSERT INTO supplier_changes (changed_at, supplier_id, field, old_masked, new_masked, changed_by)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (datetime.utcnow().isoformat(), supplier_id, "created", "", f"New supplier: {name}", user),
-        )
-
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
     return jsonify({"success": True})
 
@@ -462,68 +465,31 @@ def api_supplier_audit():
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT changed_at, supplier_id, field, old_masked, new_masked, changed_by
-        FROM supplier_changes
-        ORDER BY changed_at DESC
-        LIMIT 50
-        """
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        changes = [entry for entry in audit_entries(conn) if entry["event"] == "supplier_change"]
+    finally:
+        conn.close()
 
-    logs = [dict(row) for row in rows]
-    return jsonify(logs)
+    return jsonify([{
+        "changed_at": entry["at"],
+        "supplier_id": entry["supplier_id"],
+        "field": entry["field"],
+        "old_masked": entry["old_value"],
+        "new_masked": entry["new_value"],
+        "changed_by": entry["actor"],
+    } for entry in changes[:50]])
 
 
 @app.route("/api/audit-log", methods=["GET"])
 def api_get_audit_log():
-    """Get combined audit log from all sources."""
+    """Get every audit entry, the newest first, with its time in India."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Get invoice audit logs
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            SELECT invoice_id, invoice_no, action, performed_by, timestamp, details
-            FROM invoice_audit_log
-            ORDER BY timestamp DESC
-            LIMIT 100
-        """)
-        
-        logs = []
-        for row in cursor.fetchall():
-            log = dict(row)
-            if log.get("details"):
-                try:
-                    log["details"] = json.loads(log["details"])
-                except:
-                    pass
-            logs.append(log)
-        
-        return jsonify({
-            "success": True,
-            "logs": logs
-        })
-    
+        return jsonify({"success": True, "logs": audit_entries(conn)})
     finally:
         conn.close()
 
@@ -595,53 +561,15 @@ def test_api_page():
     return send_from_directory(".", "test_api.html")
 @app.route("/api/invoices/audit", methods=["GET"])
 def api_invoice_audit():
-    """Get invoice action audit log (approve/discard actions)."""
+    """Get the audit entries that belong to an invoice, the newest first."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Create table if doesn't exist
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            SELECT id, invoice_id, invoice_no, action, performed_by, timestamp, details
-            FROM invoice_audit_log
-            ORDER BY timestamp DESC
-            LIMIT 100
-        """)
-        
-        rows = cursor.fetchall()
-        
-        logs = []
-        for row in rows:
-            log = dict(row)
-            # Parse JSON details if present
-            if log.get("details"):
-                try:
-                    log["details"] = json.loads(log["details"])
-                except:
-                    pass
-            logs.append(log)
-        
-        return jsonify({
-            "success": True,
-            "logs": logs
-        })
-    
+        logs = [entry for entry in audit_entries(conn) if entry["invoice_id"] is not None]
+        return jsonify({"success": True, "logs": logs})
     finally:
         conn.close()
 
@@ -726,22 +654,25 @@ def api_add_order():
 
     conn = get_connection()
     cursor = conn.cursor()
+    try:
+        # Check if order_id already exists
+        cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
+        if cursor.fetchone():
+            return jsonify({"error": "Order ID already exists"}), 400
+        if not supplier_on_file(conn, supplier_id):
+            return jsonify({"error": UNKNOWN_SUPPLIER}), 400
 
-    # Check if order_id already exists
-    cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
-    if cursor.fetchone():
+        cursor.execute(
+            """
+            INSERT INTO orders (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date),
+        )
+        record(conn, "order_change", actor=user, order_id=order_id, supplier_id=supplier_id, field="created", amount=total)
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Order ID already exists"}), 400
-
-    cursor.execute(
-        """
-        INSERT INTO orders (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date),
-    )
-    conn.commit()
-    conn.close()
 
     return jsonify({"success": True, "order_id": order_id, "total": total})
 
@@ -789,23 +720,28 @@ def api_edit_order(order_id):
 
     conn = get_connection()
     cursor = conn.cursor()
+    try:
+        # Check if order exists
+        cursor.execute("SELECT total FROM orders WHERE order_id = ?", (order_id,))
+        before = cursor.fetchone()
+        if not before:
+            return jsonify({"error": "Order not found"}), 404
+        if not supplier_on_file(conn, supplier_id):
+            return jsonify({"error": UNKNOWN_SUPPLIER}), 400
 
-    # Check if order exists
-    cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
-    if not cursor.fetchone():
+        cursor.execute(
+            """
+            UPDATE orders
+            SET supplier_id = ?, item = ?, qty = ?, unit_price = ?, total = ?, order_date = ?, due_date = ?
+            WHERE order_id = ?
+            """,
+            (supplier_id, item, qty, unit_price, total, order_date, due_date, order_id),
+        )
+        record(conn, "order_change", actor=user, order_id=order_id, supplier_id=supplier_id, field="changed",
+               amount=total, earlier_amount=before["total"])
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Order not found"}), 404
-
-    cursor.execute(
-        """
-        UPDATE orders
-        SET supplier_id = ?, item = ?, qty = ?, unit_price = ?, total = ?, order_date = ?, due_date = ?
-        WHERE order_id = ?
-        """,
-        (supplier_id, item, qty, unit_price, total, order_date, due_date, order_id),
-    )
-    conn.commit()
-    conn.close()
 
     return jsonify({"success": True, "order_id": order_id, "total": total})
 
@@ -883,234 +819,49 @@ def api_get_order_invoices(order_id):
         conn.close()
 
 
-def reason_not_to_approve(conn, invoice_id, invoice):
+def answer_after_password(invoice_id, action, what):
     """
-    Why the owner cannot approve this bill, or None if they can.
-    
-    Each case would leave a way to pay for the same goods twice: this week's total
-    would be unknown, or no order would close, or the order was billed already.
+    Approve or reject a bill: check the login and the password, then do the action.
+    The password is checked first, because it is slow and nobody else should wait for it.
     """
-    from src.order_matcher import closed_order_ids
-    
-    amount = invoice["amount"]
-    if amount is None or not 0 < amount < float("inf"):
-        return "This bill has no readable amount, so it cannot be approved. Reject it and upload a clearer copy."
-    
-    on_file = conn.execute("SELECT 1 FROM suppliers WHERE supplier_id = ?", (invoice["supplier_id"],)).fetchone()
-    if not on_file:
-        return "The supplier on this bill is not in your supplier list, so it cannot be approved."
-    
-    order_id = invoice["matched_order_id"]
-    if order_id in closed_order_ids(conn, except_invoice_id=invoice_id):
-        return f"Another accepted invoice has already billed {order_id}, so this bill cannot be approved."
-    
-    return None
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Not logged in"}), 401
+
+    data = request.get_json()
+    password = data.get("password", "") if data else ""
+    if not password:
+        return jsonify({"error": f"Password required to {what} invoice"}), 400
+
+    conn = get_connection()
+    try:
+        on_file = conn.execute("SELECT invoice_id FROM invoices WHERE invoice_id = ?", (invoice_id,)).fetchone()
+        if not password_is_right(conn, user, password, invoice_id=on_file["invoice_id"] if on_file else None):
+            return jsonify({"error": "Incorrect password"}), 401
+    finally:
+        conn.close()
+
+    result = action(invoice_id, user)
+    status = result.pop("status")
+    return jsonify({"success": status == 200, "invoice_id": invoice_id, **result}), status
 
 
 @app.route("/api/invoices/<int:invoice_id>/confirm-flagged", methods=["POST"])
 def api_confirm_flagged_invoice(invoice_id):
     """
-    Confirm a flagged/held invoice and mark it as autopaid.
-    Moves it from Flagged to Done section.
+    Approve a held invoice. It is paid in test mode and moves to Done.
     Requires password re-entry for security.
     """
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    # Get password from request body
-    data = request.get_json()
-    password = data.get("password", "") if data else ""
-    
-    if not password:
-        return jsonify({"error": "Password required to approve invoice"}), 400
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Verify password
-        cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-        user_row = cursor.fetchone()
-        
-        if not user_row or not verify_password(password, user_row["password_hash"]):
-            logger.warning(f"Failed password verification for invoice approval by {user}")
-            return jsonify({"error": "Incorrect password"}), 401
-        
-        # Check if invoice exists and is flagged/held
-        cursor.execute("""
-            SELECT decision, supplier_name, invoice_no, amount, supplier_id, matched_order_id
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return jsonify({"error": "Invoice not found"}), 404
-        
-        invoice = dict(row)
-        
-        if invoice["decision"] not in ["flagged", "waiting_for_review"]:
-            return jsonify({"error": "Invoice is not flagged or held"}), 400
-        
-        refusal = reason_not_to_approve(conn, invoice_id, invoice)
-        if refusal:
-            logger.warning(f"Approval of invoice {invoice_id} refused: {refusal}")
-            return jsonify({"error": refusal}), 400
-        
-        # Update to autopaid
-        cursor.execute("""
-            UPDATE invoices
-            SET decision = 'autopaid',
-                decided_by = 'manual_confirmation',
-                reason = 'Manually confirmed by owner after review',
-                decided_at = ?,
-                payment_status = 'completed',
-                paid_at = ?
-            WHERE invoice_id = ?
-        """, (datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), invoice_id))
-        
-        # Log the action to audit trail
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            INSERT INTO invoice_audit_log (invoice_id, invoice_no, action, performed_by, timestamp, details)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            invoice_id,
-            invoice["invoice_no"],
-            "approve",
-            user,
-            datetime.utcnow().isoformat(),
-            json.dumps({
-                "supplier": invoice["supplier_name"],
-                "amount": invoice["amount"],
-                "previous_decision": invoice["decision"]
-            })
-        ))
-        
-        conn.commit()
-        
-        logger.info(f"Invoice {invoice_id} ({invoice['invoice_no']}) approved by {user} - moved to Done")
-        
-        return jsonify({
-            "success": True,
-            "invoice_id": invoice_id,
-            "message": "Invoice confirmed and moved to Done"
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to confirm invoice {invoice_id}: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return answer_after_password(invoice_id, approve_invoice, "approve")
 
 
-@app.route("/api/invoices/<int:invoice_id>/discard", methods=["DELETE"])
-def api_discard_invoice(invoice_id):
+@app.route("/api/invoices/<int:invoice_id>/reject", methods=["POST"])
+def api_reject_invoice(invoice_id):
     """
-    Discard (delete) an invoice permanently.
-    Used for rejecting flagged invoices that shouldn't be processed.
+    Reject a held invoice. The record and its file stay.
     Requires password re-entry for security.
     """
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    # Get password from request body (DELETE can have body)
-    data = request.get_json()
-    password = data.get("password", "") if data else ""
-    
-    if not password:
-        return jsonify({"error": "Password required to discard invoice"}), 400
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Verify password
-        cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-        user_row = cursor.fetchone()
-        
-        if not user_row or not verify_password(password, user_row["password_hash"]):
-            logger.warning(f"Failed password verification for invoice discard by {user}")
-            return jsonify({"error": "Incorrect password"}), 401
-        
-        # Check if invoice exists
-        cursor.execute("""
-            SELECT invoice_id, supplier_name, invoice_no, amount, decision
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return jsonify({"error": "Invoice not found"}), 404
-        
-        invoice = dict(row)
-        
-        # Log the action to audit trail before deletion
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            INSERT INTO invoice_audit_log (invoice_id, invoice_no, action, performed_by, timestamp, details)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            invoice_id,
-            invoice["invoice_no"],
-            "discard",
-            user,
-            datetime.utcnow().isoformat(),
-            json.dumps({
-                "supplier": invoice["supplier_name"],
-                "amount": invoice["amount"],
-                "decision": invoice["decision"]
-            })
-        ))
-        
-        # Delete the invoice
-        cursor.execute("DELETE FROM invoices WHERE invoice_id = ?", (invoice_id,))
-        conn.commit()
-        
-        logger.info(f"Invoice {invoice_id} ({invoice['invoice_no']}) discarded by {user}")
-        
-        return jsonify({
-            "success": True,
-            "invoice_id": invoice_id,
-            "message": "Invoice discarded successfully"
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to discard invoice {invoice_id}: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return answer_after_password(invoice_id, reject_invoice, "reject")
 
 
 # ============================================================
@@ -1267,7 +1018,6 @@ def api_chat_upload_invoice():
     # Save uploaded file
     from src.invoice_reader import read_invoice
     from src.supplier_matcher import find_matching_suppliers
-    from src.order_matcher import check_duplicate_invoice
     from src.payment_processor import process_confirmed_invoice
     
     uploads_dir = Path("uploads")
@@ -1283,78 +1033,13 @@ def api_chat_upload_invoice():
         logger.info(f"Saved invoice file from chat: {file_path}")
         
         # Step 1: Read the invoice. A record is saved even if the reading failed.
-        result = read_invoice(str(file_path))
+        result = read_invoice(str(file_path), uploaded_by=user)
         invoice_id = result["invoice_id"]
         invoice_data = result["data"] or {}
         
         # Step 2: Auto-match supplier (EXACT MATCH ONLY - no fuzzy matching)
         matching_suppliers = find_matching_suppliers(invoice_data.get("supplier_name"), threshold=1.0)
         supplier_id = matching_suppliers[0]["supplier_id"] if matching_suppliers else None
-        
-        # Check for duplicates EARLY - reject before processing
-        duplicate = None
-        if supplier_id and invoice_data.get("invoice_no") and invoice_data.get("amount"):
-            duplicate = check_duplicate_invoice(
-                supplier_id=supplier_id,
-                invoice_no=invoice_data["invoice_no"],
-                amount=float(invoice_data["amount"]),
-                invoice_date=invoice_data["invoice_date"]
-            )
-            
-            if duplicate:
-                # Log the duplicate detection for metrics
-                from src.duplicate_tracker import log_duplicate_detection
-                try:
-                    log_duplicate_detection(
-                        duplicate_invoice_id=invoice_id,
-                        duplicate_invoice_no=invoice_data["invoice_no"],
-                        original_invoice_id=duplicate.get("invoice_id"),
-                        original_invoice_no=duplicate.get("invoice_no"),
-                        supplier_id=supplier_id,
-                        supplier_name=supplier_name,
-                        amount=float(invoice_data["amount"]),
-                        match_reason=f"Duplicate of invoice {duplicate.get('invoice_no')} uploaded on {duplicate.get('uploaded_at', 'unknown')[:10]}"
-                    )
-                    logger.info(f"Logged duplicate detection for invoice {invoice_id}")
-                except Exception as e:
-                    logger.error(f"Failed to log duplicate detection: {e}")
-                
-                # Delete the newly saved invoice
-                conn = get_connection()
-                cursor = conn.cursor()
-                try:
-                    cursor.execute("DELETE FROM invoices WHERE invoice_id = ?", (invoice_id,))
-                    conn.commit()
-                    logger.warning(f"Duplicate detected - deleted invoice {invoice_id}")
-                finally:
-                    conn.close()
-                
-                # Clean up file
-                try:
-                    file_path.unlink(missing_ok=True)
-                except:
-                    pass
-                
-                # Return duplicate error
-                duplicate_message = f"""⚠️ **Duplicate Invoice Detected!**
-
-I see this invoice has already been uploaded before:
-
-📄 **Invoice:** {shown(duplicate['invoice_no'])}
-👤 **Supplier:** {duplicate['supplier_name']}
-💰 **Amount:** {rupees(duplicate['amount'])}
-📅 **Previously uploaded:** {duplicate['uploaded_at'][:10]}
-📊 **Status:** {duplicate['decision']}
-
-Cannot process duplicate invoices."""
-                
-                return jsonify({
-                    "success": False,
-                    "is_duplicate": True,
-                    "description": duplicate_message,
-                    "duplicate_info": duplicate,
-                    "error": "Duplicate invoice"
-                }), 400
         
         # Step 3: Auto-confirm invoice (since it's from chat)
         conn = get_connection()
@@ -1395,13 +1080,25 @@ Cannot process duplicate invoices."""
             "message": "Invoice processed successfully"
         }
         
-        if result["problem"]:
+        # A sentence for the owner. The chat page shows "message" if there is a "problem".
+        explanation = decision_result["explanation"]
+        first = decision_result["earlier_invoice_id"]
+        if decision_result["decision"] == "blocked":
+            response["is_duplicate"] = True
+            response["message"] = (
+                f"This bill is a duplicate of {f'invoice #{first}' if first else 'an earlier payment'}. "
+                f"It is saved as invoice #{invoice_id} and Blocked. It will not be paid."
+            )
+        elif result["problem"]:
             response["message"] = (
                 f"{result['problem']} The file is saved as invoice #{invoice_id}, waiting for your review."
             )
         elif not decision_result["success"]:
             logger.error(f"No decision was made for invoice {invoice_id}")
+            response["problem"] = decision_result["error"]
             response["message"] = f"The file is saved as invoice #{invoice_id}, but no decision could be made."
+        elif explanation != decision_result["reason"]:
+            response["problem"] = response["message"] = explanation
         
         return jsonify(response)
         
@@ -1449,6 +1146,15 @@ def invoices_page():
     flagged = get_flagged_invoices()
     stats = get_invoice_stats()
     
+    # Three reasons in plain words. sentence_for() needs the whole record.
+    conn = get_connection()
+    try:
+        for invoice in held + flagged:
+            row = conn.execute("SELECT * FROM invoices WHERE invoice_id = ?", (invoice["invoice_id"],)).fetchone()
+            invoice["reason"] = sentence_for(dict(row))
+    finally:
+        conn.close()
+    
     return render_template("invoices.html",
                          invoices=invoices,
                          pending=pending,
@@ -1484,6 +1190,7 @@ def invoice_detail_page(invoice_id):
         
         invoice = dict(row)
         invoice["order_matches"] = order_matches(invoice["checks"])
+        invoice["reason"] = sentence_for(invoice)
         return render_template("invoice_detail.html", invoice=invoice)
         
     finally:
@@ -1514,7 +1221,6 @@ def dashboard():
     from zoneinfo import ZoneInfo
     from src.dashboard import (
         weekly_summary,
-        get_this_week_payments,
         get_held_invoices,
         get_blocked_invoices,
         get_recent_payments,
@@ -1526,7 +1232,6 @@ def dashboard():
     today = datetime.now(ist)
     
     # Get data for dashboard
-    this_week_payments = get_this_week_payments(today)
     held_invoices = get_held_invoices()
     blocked_invoices = get_blocked_invoices()
     
@@ -1538,12 +1243,13 @@ def dashboard():
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM shop LIMIT 1")
     config_row = cursor.fetchone()
+    week = week_total(conn, today)  # the same total as the engine uses
     conn.close()
     
     config = dict(config_row) if config_row else {}
     
     # Calculate weekly summary
-    summary = weekly_summary(this_week_payments, held_invoices, config, today)
+    summary = weekly_summary(week["payments"], week["held"], config, today)
     
     # Get recent payments for log
     recent = get_recent_payments(limit=20)
@@ -1577,7 +1283,6 @@ def api_export_dashboard():
     # Get dashboard data
     from src.dashboard import (
         weekly_summary,
-        get_this_week_payments,
         get_held_invoices,
         get_blocked_invoices,
         get_recent_payments
@@ -1586,7 +1291,6 @@ def api_export_dashboard():
     ist = ZoneInfo("Asia/Kolkata")
     today = datetime.now(ist)
     
-    this_week_payments = get_this_week_payments(today)
     held_invoices = get_held_invoices()
     blocked_invoices = get_blocked_invoices()
     recent_activity = get_recent_payments(limit=50)
@@ -1595,18 +1299,19 @@ def api_export_dashboard():
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM shop LIMIT 1")
     config_row = cursor.fetchone()
+    week = week_total(conn, today)  # the same total as the engine uses
     conn.close()
     
     config = dict(config_row) if config_row else {}
-    summary = weekly_summary(this_week_payments, held_invoices, config, today)
+    summary = weekly_summary(week["payments"], week["held"], config, today)
     
     # Export based on format
     if export_format == "csv":
-        return export_csv(summary, this_week_payments, held_invoices, recent_activity)
+        return export_csv(summary, week["payments"], held_invoices, recent_activity)
     elif export_format == "excel":
-        return export_excel(summary, this_week_payments, held_invoices, recent_activity)
+        return export_excel(summary, week["payments"], held_invoices, recent_activity)
     elif export_format == "pdf":
-        return export_pdf(summary, this_week_payments, held_invoices, recent_activity, include_charts)
+        return export_pdf(summary, week["payments"], held_invoices, recent_activity, include_charts)
     else:
         return jsonify({"error": "Invalid format"}), 400
 

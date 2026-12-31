@@ -69,7 +69,9 @@
                         {% elif invoice.decision == 'flagged' %}
                             <span style="color: #f59e0b; font-weight: bold;">FLAGGED</span>
                         {% elif invoice.decision == 'blocked' %}
-                            <span style="color: #ef4444; font-weight: bold;">FLAGGED</span>
+                            <span style="color: #ef4444; font-weight: bold;">BLOCKED</span>
+                        {% elif invoice.decision == 'rejected' %}
+                            <span style="color: #6b7280; font-weight: bold;">REJECTED</span>
                         {% else %}
                             <span style="color: #6b7280;">Processing</span>
                         {% endif %}
@@ -145,7 +147,7 @@
                     <td style="color: #991b1b; font-size: 0.9rem;">{{ invoice.reason }}</td>
                     <td>
                         <button onclick="confirmFlaggedInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #10b981; color: white; margin-right: 0.5rem;">Confirm</button>
-                        <button onclick="discardInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Discard</button>
+                        <button onclick="rejectInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Reject</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -161,7 +163,7 @@
                     <td style="color: #78350f; font-size: 0.9rem;">{{ invoice.reason }}</td>
                     <td>
                         <button onclick="confirmFlaggedInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #10b981; color: white; margin-right: 0.5rem;">Confirm</button>
-                        <button onclick="discardInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Discard</button>
+                        <button onclick="rejectInvoice({{ invoice.invoice_id }})" style="padding: 0.25rem 0.75rem; font-size: 0.875rem; background: #ef4444; color: white;">Reject</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -261,11 +263,11 @@ function confirmFlaggedInvoice(invoiceId) {
     openPasswordModal('Confirm this flagged invoice and move to Done?');
 }
 
-function discardInvoice(invoiceId) {
+function rejectInvoice(invoiceId) {
     // Show password modal with warning
-    pendingAction = 'discard';
+    pendingAction = 'reject';
     pendingInvoiceId = invoiceId;
-    openPasswordModal(' Discard this invoice permanently? This action cannot be undone.');
+    openPasswordModal('Reject this invoice? It stays in your list, marked as rejected.');
 }
 
 function openPasswordModal(message) {
@@ -310,8 +312,8 @@ async function confirmPasswordAction() {
     try {
         if (pendingAction === 'confirm') {
             await executeConfirm(pendingInvoiceId, password);
-        } else if (pendingAction === 'discard') {
-            await executeDiscard(pendingInvoiceId, password);
+        } else if (pendingAction === 'reject') {
+            await executeReject(pendingInvoiceId, password);
         }
     } finally {
         // Re-enable button
@@ -353,12 +355,12 @@ async function executeConfirm(invoiceId, password) {
     }
 }
 
-async function executeDiscard(invoiceId, password) {
+async function executeReject(invoiceId, password) {
     const errorDiv = document.getElementById('passwordError');
     
     try {
-        const res = await fetch(`/api/invoices/${invoiceId}/discard`, {
-            method: 'DELETE',
+        const res = await fetch(`/api/invoices/${invoiceId}/reject`, {
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ password: password })
         });
@@ -367,7 +369,7 @@ async function executeDiscard(invoiceId, password) {
         
         if (res.ok && data.success) {
             closePasswordModal();
-            alert('Invoice discarded successfully!');
+            alert('Invoice rejected.');
             window.location.reload();
         } else if (res.status === 401) {
             // Incorrect password
@@ -376,11 +378,11 @@ async function executeDiscard(invoiceId, password) {
             document.getElementById('confirmPassword').value = '';
             document.getElementById('confirmPassword').focus();
         } else {
-            errorDiv.textContent = 'Error: ' + (data.error || 'Failed to discard invoice');
+            errorDiv.textContent = 'Error: ' + (data.error || 'Failed to reject invoice');
             errorDiv.style.display = 'block';
         }
     } catch (err) {
-        console.error('Discard error:', err);
+        console.error('Reject error:', err);
         errorDiv.textContent = 'Network error. Please try again.';
         errorDiv.style.display = 'block';
     }

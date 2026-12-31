@@ -1,41 +1,24 @@
 """Duplicate invoice detection and tracking."""
 
+import sqlite3
 from datetime import datetime
 from typing import Optional, Dict, Any
 from zoneinfo import ZoneInfo
 
 
-def log_duplicate_detection(
-    duplicate_invoice_id: int,
-    duplicate_invoice_no: str,
-    original_invoice_id: Optional[int],
-    original_invoice_no: Optional[str],
-    supplier_id: str,
-    supplier_name: Optional[str],
-    amount: float,
-    match_reason: str
-) -> None:
+def log_duplicate_detection(conn: sqlite3.Connection, bill: Dict[str, Any], original_invoice_id: Optional[int]) -> None:
     """
-    Log a duplicate detection to the database.
+    Log a duplicate. The caller saves it, together with the Blocked record.
     
     Args:
-        duplicate_invoice_id: ID of the duplicate invoice being blocked
-        duplicate_invoice_no: Invoice number of the duplicate
-        original_invoice_id: ID of the original invoice (if from invoices table)
-        original_invoice_no: Invoice number of the original
-        supplier_id: Supplier ID
-        supplier_name: Supplier name
-        amount: Invoice amount
-        match_reason: Why it was detected as duplicate (e.g., "Same invoice number: INV-001")
+        conn: The caller's connection
+        bill: The invoice row of the copy. Its supplier may be unknown.
+        original_invoice_id: The first bill, or None if only a payment from the history matches
     """
-    from src.db import get_connection
+    original = conn.execute("SELECT invoice_no FROM invoices WHERE invoice_id = ?", (original_invoice_id,)).fetchone()
+    first = f"invoice #{original_invoice_id}" if original_invoice_id else "an earlier payment"
     
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    detected_at = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
-    
-    cursor.execute("""
+    conn.execute("""
         INSERT INTO duplicate_detections (
             detected_at,
             duplicate_invoice_id,
@@ -48,19 +31,16 @@ def log_duplicate_detection(
             match_reason
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        detected_at,
-        duplicate_invoice_id,
-        duplicate_invoice_no,
+        datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
+        bill["invoice_id"],
+        bill["invoice_no"],
         original_invoice_id,
-        original_invoice_no,
-        supplier_id,
-        supplier_name,
-        amount,
-        match_reason
+        original["invoice_no"] if original else None,
+        bill["supplier_id"],
+        bill["supplier_name"],
+        bill["amount"],
+        f"Same bill as {first}"
     ))
-    
-    conn.commit()
-    conn.close()
 
 
 def get_duplicate_count() -> int:

@@ -81,7 +81,7 @@
         background: var(--primary-green);
     }
     
-    .timeline-dot.discarded {
+    .timeline-dot.refused {
         background: #ef4444;
         box-shadow: 0 0 0 2px #ef4444, 0 0 10px rgba(239, 68, 68, 0.3);
     }
@@ -185,14 +185,18 @@
             <label class="filter-label">Action</label>
             <select id="actionFilter" onchange="filterLogs()">
                 <option value="">All Actions</option>
-                <option value="approve">Approve</option>
-                <option value="discard">Discard</option>
+                {% for event in entries|map(attribute='event')|unique|sort %}
+                <option value="{{ event }}">{{ event|replace('_', ' ')|capitalize }}</option>
+                {% endfor %}
             </select>
         </div>
         <div class="filter-group">
             <label class="filter-label">User</label>
             <select id="userFilter" onchange="filterLogs()">
                 <option value="">All Users</option>
+                {% for actor in entries|map(attribute='actor')|select|unique|sort %}
+                <option value="{{ actor }}">{{ actor }}</option>
+                {% endfor %}
             </select>
         </div>
         <div class="filter-group">
@@ -206,130 +210,77 @@
     </div>
 </div>
 
-<div class="timeline" id="auditTimeline"></div>
+<p style="color: var(--text-gray); font-size: 0.85rem; margin-bottom: 1.5rem;">
+    Times are in India time. Bank details are masked. "Not read" means that the AI could not read this value.
+</p>
+
+{% set labels = [
+    ('invoice_no', 'Invoice number'), ('supplier_id', 'Supplier'), ('order_id', 'Order'), ('amount', 'Amount'),
+    ('earlier_amount', 'Earlier amount'), ('decision', 'Decision'), ('rule', 'Rule'), ('reason', 'Reason'),
+    ('earlier_invoice_id', 'Same as record'), ('field', 'Detail'), ('old_value', 'Before'), ('new_value', 'After'),
+    ('transaction_id', 'Test payment'),
+] %}
+{% set refused = ['login_failed', 'password_refused', 'duplicate', 'rejection', 'payment_failed', 'payment_mismatch', 'import_skipped'] %}
+
+{# The server writes every value here, and the template turns it into text. A value can never become a part of the page. #}
+<div class="timeline" id="auditTimeline">
+    {% for entry in entries %}
+    <div class="timeline-item" data-event="{{ entry.event }}" data-actor="{{ entry.actor or '' }}" data-day="{{ entry.at[:10] }}">
+        <div class="timeline-dot {{ 'refused' if entry.event in refused else 'approved' }}"></div>
+        <div class="audit-card">
+            <div class="audit-header">
+                <div class="audit-action">
+                    {{ entry.event|replace('_', ' ')|capitalize }}{% if entry.invoice_id %} · record #{{ entry.invoice_id }}{% endif %}
+                </div>
+                <div class="audit-time">{{ entry.at }}</div>
+            </div>
+            <div class="audit-details">
+                <div class="audit-detail-item">
+                    <div class="audit-detail-label">Performed by</div>
+                    <div class="audit-detail-value">{{ entry.actor or 'Unknown' }}</div>
+                </div>
+                {% for name, label in labels %}
+                {% if entry[name] is not none and entry[name] != '' %}
+                <div class="audit-detail-item">
+                    <div class="audit-detail-label">{{ label }}</div>
+                    <div class="audit-detail-value">{% if name in ['amount', 'earlier_amount'] %}{{ entry[name]|rupees }}{% elif name == 'earlier_invoice_id' %}#{{ entry[name] }}{% else %}{{ entry[name] }}{% endif %}</div>
+                </div>
+                {% elif name == 'invoice_no' and entry.event == 'extraction' %}
+                <div class="audit-detail-item">
+                    <div class="audit-detail-label">{{ label }}</div>
+                    <div class="audit-detail-value">Not read</div>
+                </div>
+                {% endif %}
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="card" id="noEntries" style="{{ 'display: none;' if entries else '' }}">
+    <div style="padding: 3rem; text-align: center; color: var(--text-gray);">No audit entries found</div>
+</div>
 
 <script>
-let allLogs = [];
-
-async function loadAuditLogs() {
-    try {
-        const res = await fetch('/api/audit-log');
-        const data = await res.json();
-        allLogs = data.logs || [];
-        
-        // Populate user filter
-        const users = [...new Set(allLogs.map(l => l.performed_by))];
-        const userFilter = document.getElementById('userFilter');
-        userFilter.innerHTML = '<option value="">All Users</option>' + 
-            users.map(u => `<option value="${u}">${u}</option>`).join('');
-        
-        renderLogs(allLogs);
-    } catch (err) {
-        console.error('Failed to load audit logs:', err);
-        document.getElementById('auditTimeline').innerHTML = `
-            <div class="card">
-                <div style="padding: 2rem; text-align: center; color: var(--text-gray);">
-                    Failed to load audit logs
-                </div>
-            </div>
-        `;
-    }
-}
-
-function renderLogs(logs) {
-    const timeline = document.getElementById('auditTimeline');
-    
-    if (logs.length === 0) {
-        timeline.innerHTML = `
-            <div class="card">
-                <div style="padding: 3rem; text-align: center; color: var(--text-gray);">
-                    <div style="font-size: 3rem; margin-bottom: 1rem; opacity: 0.3;"><i class="fas fa-lock"></i></div>
-                    <div>No audit logs found</div>
-                </div>
-            </div>
-        `;
-        return;
-    }
-    
-    timeline.innerHTML = logs.map(log => {
-        const date = new Date(log.timestamp);
-        const formattedDate = date.toLocaleDateString('en-IN', { 
-            year: 'numeric', 
-            month: 'short', 
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-        });
-        
-        const isApprove = log.action === 'approve';
-        const icon = isApprove ? '<i class="fas fa-check"></i>' : '<i class="fas fa-times"></i>';
-        const actionText = isApprove ? 'Approved' : 'Discarded';
-        const dotClass = isApprove ? 'approved' : 'discarded';
-        
-        return `
-            <div class="timeline-item">
-                <div class="timeline-dot ${dotClass}"></div>
-                <div class="audit-card">
-                    <div class="audit-header">
-                        <div class="audit-action">
-                            <span>${icon}</span>
-                            ${actionText} Invoice #${log.invoice_no || 'Not read'}
-                        </div>
-                        <div class="audit-time">${formattedDate}</div>
-                    </div>
-                    <div class="audit-details">
-                        <div class="audit-detail-item">
-                            <div class="audit-detail-label">Invoice ID</div>
-                            <div class="audit-detail-value">#${log.invoice_id}</div>
-                        </div>
-                        <div class="audit-detail-item">
-                            <div class="audit-detail-label">Performed By</div>
-                            <div class="audit-detail-value">${log.performed_by}</div>
-                        </div>
-                        <div class="audit-detail-item">
-                            <div class="audit-detail-label">Action</div>
-                            <div class="audit-detail-value">
-                                <span class="badge ${isApprove ? 'badge-success' : 'badge-danger'}">
-                                    ${actionText}
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        `;
-    }).join('');
-}
-
+// Show only the entries that match the filters
 function filterLogs() {
-    const actionFilter = document.getElementById('actionFilter').value;
-    const userFilter = document.getElementById('userFilter').value;
-    const dateFrom = document.getElementById('dateFrom').value;
-    const dateTo = document.getElementById('dateTo').value;
+    const event = document.getElementById('actionFilter').value;
+    const actor = document.getElementById('userFilter').value;
+    const from = document.getElementById('dateFrom').value;
+    const to = document.getElementById('dateTo').value;
+    let visible = 0;
     
-    let filtered = allLogs;
+    document.querySelectorAll('.timeline-item').forEach(item => {
+        const matches = (!event || item.dataset.event === event)
+            && (!actor || item.dataset.actor === actor)
+            && (!from || item.dataset.day >= from)
+            && (!to || item.dataset.day <= to);
+        item.style.display = matches ? '' : 'none';
+        visible += matches ? 1 : 0;
+    });
     
-    if (actionFilter) {
-        filtered = filtered.filter(l => l.action === actionFilter);
-    }
-    
-    if (userFilter) {
-        filtered = filtered.filter(l => l.performed_by === userFilter);
-    }
-    
-    if (dateFrom) {
-        filtered = filtered.filter(l => l.timestamp >= dateFrom);
-    }
-    
-    if (dateTo) {
-        const dateToEnd = dateTo + 'T23:59:59';
-        filtered = filtered.filter(l => l.timestamp <= dateToEnd);
-    }
-    
-    renderLogs(filtered);
+    document.getElementById('noEntries').style.display = visible ? 'none' : '';
 }
-
-// Load on page load
-loadAuditLogs();
 </script>
 {% endblock %}

@@ -86,7 +86,7 @@ def test_supplier_masking():
     assert mask_upi("sharma@okbank") == "sh***@okbank"
     assert mask_upi("a@okbank") == "a***@okbank"  # Still masks even with 1 char
     assert mask_upi("") == ""
-    assert mask_upi("noatsign") == "XX@noatsign"
+    assert mask_upi("noatsign") == "****"
 
 
 def test_multiple_supplier_changes_logged(temp_db):

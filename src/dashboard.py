@@ -3,9 +3,11 @@ Dashboard logic for MunimAI (Module 6).
 Pure functions for weekly budget summary and payment log formatting.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Optional
+
+INDIA = ZoneInfo("Asia/Kolkata")
 
 # What every page and export shows for a value that could not be read
 NOT_READ = "Not read"
@@ -19,6 +21,23 @@ def shown(value: Any) -> str:
 def rupees(amount: Optional[float], decimals: int = 2, sign: str = "₹") -> str:
     """An amount with its sign, such as ₹5400.00, or "Not read" if it is missing."""
     return NOT_READ if amount is None else f"{sign}{amount:.{decimals}f}"
+
+
+def india_time(saved: Any) -> Optional[datetime]:
+    """
+    A saved time as a time in India, or None if it is missing or unreadable.
+    
+    Times are saved in UTC, without saying so. India is five and a half hours ahead:
+    Sunday 20:30 in UTC is already Monday 02:00 there. This is the only function that
+    makes this change.
+    """
+    try:
+        moment = datetime.fromisoformat(str(saved))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(INDIA)
 
 
 def week_bounds(today: datetime) -> tuple[datetime, datetime]:
@@ -113,17 +132,9 @@ def weekly_summary(payments: list[dict], held: list[dict], config: dict, today: 
         
         if is_paid:
             # Check if decided_at or paid_at is in this week
-            check_date = p.get("paid_at") or p.get("decided_at")
-            if check_date:
-                try:
-                    dt = datetime.fromisoformat(check_date)
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-                    
-                    if week_start <= dt <= week_end:
-                        paid += float(p.get("amount", 0))
-                except (ValueError, TypeError):
-                    pass  # Skip invalid dates
+            moment = india_time(p.get("paid_at") or p.get("decided_at"))
+            if moment and week_start <= moment <= week_end:
+                paid += float(p.get("amount", 0))
     
     # Calculate pending amount (flagged invoices: waiting_for_review, flagged, blocked, or HOLD)
     pending = 0.0
@@ -410,50 +421,48 @@ def get_blocked_invoices() -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def get_this_week_payments(today: datetime) -> list[dict]:
+def get_this_week_payments(today: datetime, conn=None) -> list[dict]:
     """
-    Get payments from this week (Monday to Sunday).
-    Only counts invoices in Done section (autopaid).
+    Get this week's payments (Monday 00:00 to Sunday 23:59 in India), the newest first.
+    
+    These are the payment rows, not the invoices, so each payment counts once, in the
+    week in which it was made.
     
     Args:
         today: Current datetime in IST
+        conn: The caller's connection, when this is part of a locked step
     
     Returns:
-        List of payment records from this week
+        List of payment records. paid_at is the time in India.
     """
     from src.db import get_connection
     
     week_start, week_end = week_bounds(today)
     
-    conn = get_connection()
-    cursor = conn.cursor()
+    own_conn = get_connection() if conn is None else None
+    try:
+        rows = (conn or own_conn).execute("""
+            SELECT 
+                p.invoice_id,
+                p.invoice_no,
+                COALESCE(i.supplier_name, s.name) AS supplier_name,
+                p.amount,
+                p.paid_at,
+                p.transaction_id,
+                COALESCE(i.decision, '') AS decision,
+                'completed' AS payment_status
+            FROM payments p
+            LEFT JOIN invoices i ON i.invoice_id = p.invoice_id
+            LEFT JOIN suppliers s ON s.supplier_id = p.supplier_id
+            WHERE p.status = 'paid'
+        """).fetchall()
+    finally:
+        if own_conn:
+            own_conn.close()
     
-    cursor.execute("""
-        SELECT 
-            invoice_id,
-            invoice_no,
-            supplier_name,
-            amount,
-            decision,
-            payment_status,
-            paid_at,
-            decided_at
-        FROM invoices
-        WHERE decision = 'autopaid'
-        AND (
-            (paid_at >= ? AND paid_at <= ?)
-            OR
-            (decided_at >= ? AND decided_at <= ?)
-        )
-        ORDER BY paid_at DESC
-    """, (
-        week_start.isoformat(), 
-        week_end.isoformat(),
-        week_start.isoformat(), 
-        week_end.isoformat()
-    ))
-    
-    rows = cursor.fetchall()
-    conn.close()
-    
-    return [dict(row) for row in rows]
+    payments = []
+    for row in rows:
+        moment = india_time(row["paid_at"])
+        if moment and week_start <= moment <= week_end:
+            payments.append({**dict(row), "paid_at": moment.isoformat()})
+    return sorted(payments, key=lambda payment: payment["paid_at"], reverse=True)

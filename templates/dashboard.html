@@ -902,11 +902,11 @@ async function loadDemoStats() {
                 console.log('Duplicate data:', dupData);
                 duplicatesCaught = dupData.total_count || 0;
                 
-                // Calculate Fraud Amount Saved (blocked invoices + duplicates)
+                // Every duplicate is a Blocked invoice, so only these are added up
                 const fraudAmount = invoices
                     .filter(inv => inv.decision === 'blocked')
                     .reduce((sum, inv) => sum + (inv.amount || 0), 0);
-                totalFraudAmount = fraudAmount + (dupData.total_amount_blocked || 0);
+                totalFraudAmount = fraudAmount;
             } else {
                 console.error('Failed to fetch duplicate metrics:', dupRes.status);
                 // Fallback: count from invoices

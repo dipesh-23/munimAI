@@ -1,144 +1,103 @@
-# Module 2 test report: reading and matching
+# Module 3 test report: payment records
 
-Run on 2026-12-31 (India time) with Python 3.12.16 and pytest 8.3.4. All output below is copied from the terminal.
+Run on 2026-12-31 (India time) with Python 3.12.16 and pytest 8.3.4. All output below is copied from the terminal. No Gemini call was made.
 
 ## Before and after
 
 | | Before the code | After |
 |---|---|---|
-| `tests/test_module2.py`, as first approved | 131 failed, 29 passed | All pass |
-| The nine tests for the later additions | `9 failed, 157 deselected in 17.08s` | `9 passed, 157 deselected in 22.33s` |
-| All 24 sample bills | 21 found their own order | 24 find their own order |
-
-## The offline checks
-
-They ran with the real key present in `.env`. The tests set an empty key first, so they cannot use it.
+| `tests/test_module3.py`, 151 tests | 128 failed, 23 passed | 151 passed |
+| The older tests | 5 failed (the approved changes), 449 passed, 12 skipped | 454 passed, 12 skipped |
+| Three forced "same moment" cases, ten times each | 30 of 30 failed: `2 bills were accepted, not one` | 30 of 30 passed |
 
 ```text
-$ uv run check.py
-PASS  all Python files compile: 41 files
-PASS  offline tests pass: 454 passed, 12 skipped, 700 warnings in 70.55s (0:01:10)
+$ uv run --frozen check.py
+PASS  all Python files compile: 45 files
+PASS  offline tests pass: 605 passed, 12 skipped, 2452 warnings in 383.24s (0:06:23)
 PASS  no key-like text in project files
 PASS  no forbidden hostname in application code
-exit 0
 ```
 
-`check.py` runs all tests in one go. They also ran in two parts at the same time: `288 passed, 12 skipped in 32.31s` and `166 passed in 37.86s`. The 12 skipped tests are the live ones.
+This run was slow because other test runs used the computer at the same time. The 12 skipped tests are the live ones.
 
-## The three live calls
-
-One run, one try for each bill, three calls in total. Nothing was repeated. `temperature` was not sent.
+The forced cases on the new code:
 
 ```text
-$ RUN_LIVE=1 PYTHONUTF8=1 uv run --frozen pytest tests/test_module2_live.py -v -s -x
-collecting ... collected 3 items
-
-tests/test_module2_live.py::test_the_english_pdf_is_read_correctly 
-english_pdf.pdf: tokens 1170, problem: none
-  supplier_name: Sharma Traders
-  invoice_no: ST/2024/0106
-  invoice_date: 2024-01-17
-  amount: 5400.0
-  language: english
-  confidence: 1.0
-  bank details match the supplier record: True
-PASSED
-tests/test_module2_live.py::test_the_hindi_bill_is_read 
-hindi_typed.jpg: tokens 1721, problem: none
-  supplier_name: Patil Dairy
-  invoice_no: पीडी-104
-  invoice_date: 2024-01-15
-  amount: 2500.0
-  language: hindi
-  confidence: 0.95
-  bank details match the supplier record: True
-  supplier_name: same (the bill says Patil Dairy)
-  invoice_no: same (the bill says पीडी-104)
-  invoice_date: same (the bill says 2024-01-15)
-  amount: same (the bill says 2500)
-  language: same (the bill says hindi)
-PASSED
-tests/test_module2_live.py::test_the_marathi_bill_is_read 
-marathi_simple.jpg: tokens 1812, problem: none
-  supplier_name: Kumar Groceries
-  invoice_no: केजी-217
-  invoice_date: 2024-01-24
-  amount: 1100.0
-  language: marathi
-  confidence: 0.95
-  bank details match the supplier record: True
-  supplier_name: same (the bill says Kumar Groceries)
-  invoice_no: same (the bill says केजी-217)
-  invoice_date: same (the bill says 2024-01-24)
-  amount: same (the bill says 1100)
-  language: same (the bill says marathi)
-PASSED
-
-============================= 3 passed in 11.03s ==============================
+the same bill uploaded twice    10 passed, 1500 deselected in 20.25s
+two bills for one order         10 passed, 1500 deselected in 20.25s
+two approvals for one order     10 passed, 1500 deselected in 50.33s
 ```
+
+(The names on the left are mine. The rest is pytest's last line.)
 
 ## Success criteria
 
 | # | Criterion | Result | Output |
 |---|---|---|---|
-| 1 | A Rs 12,000 Sharma Traders bill links to `PO-001`, not `PO-021` | PASS | `test_the_three_wrong_matches_are_right_after_an_upload[PO-001] PASSED` |
-| 2 | A clean bill from a supplier with history is Autopaid by `AUTO-001` | PASS | `test_a_clean_bill_from_a_supplier_with_history_is_autopaid PASSED` |
-| 3 | Confidence 0.79 is held and 0.80 passes | PASS | `test_low_or_impossible_confidence_is_held[0.79-0.79] PASSED`, `test_confidence_at_the_threshold_passes PASSED` |
-| 4 | `२०२४-०१-२०` and `१२०००` are read as 2024-01-20 and 12000 | PASS | `test_devanagari_digits_are_converted_by_code PASSED` |
-| 5 | The first live call reads one PDF correctly | PASS | `test_the_english_pdf_is_read_correctly`, `PASSED` in the live output above |
+| S1 | A number written in three ways is one bill | PASS | `test_a_number_written_differently_is_the_same_bill[KG-2024-0892] PASSED`, `[kg/2024/0892 ] PASSED`, `[KG 2024 0892] PASSED` |
+| S2 | Two uploads at the same moment give one accepted bill | PASS | `test_the_same_bill_uploaded_twice_at_the_same_moment PASSED` |
+| S3 | Two dairy bills on consecutive days are both kept | PASS | `test_two_dairy_bills_on_consecutive_days_are_both_paid PASSED` |
+| S4 | One payment row, one `TEST-` ID, one entry; a failed gateway gives none | PASS | `test_an_autopaid_bill_makes_one_payment PASSED`, `test_a_failed_payment_during_an_upload_holds_the_bill PASSED` |
+| S5 | An audit row cannot be updated or deleted | PASS | `test_an_audit_entry_cannot_be_changed_or_deleted[UPDATE] PASSED`, `[DELETE] PASSED`, `[INSERT OR REPLACE] PASSED` |
+| S6 | Monday 02:00 in India counts in the new week | PASS | `test_the_week_starts_on_monday_in_india[Monday 02:00] PASSED`, `[Sunday 23:59] PASSED` |
 
-## Your four points from the start of the module
+After a failed payment there is no payment row, no ID and no entry that says "paid". There is one `payment_failed` entry, so that the failure itself is on record.
 
-| Point | Test | Result |
-|---|---|---|
-| 1. Pages and exports cope with no amount | `test_every_page_opens_with_unread_invoices` (13 pages and routes), `test_every_export_works_with_unread_invoices` (3) | Passed |
-| 2. A suspended supplier is reported as suspended | `test_a_suspended_supplier_is_not_called_unknown` (2) | Passed |
-| 3. The three wrong matches | `test_the_three_wrong_matches_are_right_after_an_upload` (`PO-001`, `PO-005`, `PO-014`) | Passed |
-| 4. No live call without approval | Three calls approved, three made | Done |
+## Eight breaks on purpose
 
-## The key check
+Each break was made in its own copy outside the project, without `.env`. All 151 Module 3 tests ran on each copy. A ninth copy without a break is the control: `0 failed, 151 passed of 151`.
 
-It now also finds keys that start with `AQ.`. Tested outside the project with invented keys:
+| # | Break | Failed | One real message |
+|---|---|---|---|
+| 1 | No lock and no unique rules | 5 | `AssertionError: 2 bills were accepted, not one` |
+| 2 | No unique rules | 3 | `Failed: DID NOT RAISE <class 'sqlite3.IntegrityError'>` |
+| 3 | No third audit trigger | 1 | `Failed: DID NOT RAISE <class 'sqlite3.IntegrityError'>`, in the `INSERT OR REPLACE` case |
+| 4 | No masking in `src/audit.py` | 4 | `'sharma@okbank' is contained here:` |
+| 5 | Old business is not finished | 10 | `AssertionError: assert ('autopaid', 'AUTO-001', None) == ('waiting_for...ready_billed')` |
+| 6 | The bill is saved without its audit entry | 9 | `AssertionError: assert 200 >= 500` |
+| 7 | History is loaded only into an empty table | 1 | `AssertionError: assert 1 == (1 + 9)` |
+| 8 | Every waiting bill counts towards the budget | 8 | `assert (0.0, 55000.0) == (0, 0)` |
+
+**Every break is caught.** Two details:
+
+- **Break 1.** "The same bill uploaded twice" still passed. The unique rule for payment keys stopped the second payment. With that rule removed too, the gateway refused the second payment (`KeyAlreadyUsed`), and the test failed because the copy was held instead of Blocked. The other two forced cases failed as they should.
+- **The first control run showed 5 failures.** Those tests ask Git which files are ignored, and my copy was not a Git repository. I corrected the copy and repeated the control and breaks 1 to 3. The table shows the correct runs.
+
+## Two mistakes that the tests did not catch
+
+I found these in my own code while reading it again. Both are corrected.
+
+1. **A bill lost its order when saving failed.** After an approval, the order stayed open, so a second bill for the same goods could be paid.
+2. **After an older database was restored,** a payment was saved although its order was already billed. The plan says "Nothing".
+
+Two scratch tests outside the project show it. Before the correction:
 
 ```text
-new pattern finds:
-has_new_key.txt
-has_old_key.txt
-old pattern finds:
-has_old_key.txt
+AssertionError: a second bill for PO-006 was accepted
+AssertionError: assert ('autopaid', ...overed', None) == ('waiting_for...ready_billed')
+2 failed, 151 deselected in 7.71s
 ```
+
+After it: `2 passed, 151 deselected in 10.09s`. The user approved them at Finish, and they are now in `tests/test_module3.py`. With them: `607 passed, 0 failed, 12 skipped`.
 
 ## The browser rehearsal
 
-I went through the browser check in Chrome, without a window, on a copy of the test database and with no Gemini key active. The last lines it printed:
+I went through the browser check in Chrome, without a window, with an empty key and a fixed reading in place of Gemini. Some of what it printed:
 
 ```text
-confirm #4: Error: This bill has no readable amount, so it cannot be approved. Reject it and upload a clearer copy.
-confirm #3:  | message box: Invoice confirmed and moved to Done!
+first upload: AI Invoice approved and paid automatically! #3 AUTOPAID ...
+same file again: AI This bill is a duplicate of invoice #3. It is saved as invoice #4 and Blocked. It will not be paid. ...
+bill #3 shows a TEST- ID: true
 JavaScript errors: none
 ```
 
 ## Files changed
 
-Outside `guide-docs/`, `git diff --stat` ends with `23 files changed, 553 insertions(+), 781 deletions(-)`. Of these files, 17 are in the approved plan. The other six hold the key pattern, which you asked me to change: `check.py`, `.kiro/steering/guide_workflow.md` and four files in `kit/`. `uv.lock`, `pyproject.toml` and `tests/test_module1.py` are the same as in commit `ad61dac`.
-
-After the tests were approved, two lines changed in `tests/test_module2.py`: the helper that builds the text of a failure message. No check changed.
-
-## At Finish
-
-The user did the browser check by hand, and it behaved as described. The checks ran once more:
-
-```text
-$ uv run check.py
-PASS  all Python files compile: 41 files
-PASS  offline tests pass: 454 passed, 12 skipped, 700 warnings in 59.08s
-PASS  no key-like text in project files
-PASS  no forbidden hostname in application code
-```
+`git diff --stat` ends with `22 files changed, 1759 insertions(+), 1553 deletions(-)`, taken before this report was written. The new files `src/audit.py`, `src/gateway.py`, `src/masking.py` and `tests/test_module3.py` are not in that count. All of them are in the approved plan. `uv.lock`, `pyproject.toml` and `tests/test_module1.py` are unchanged, and so are the approved tests.
 
 ## What this does not prove
 
-- **Other bills.** Three clean, typed, invented bills were read. No photo from a phone, no handwriting, no crumpled paper. Module 8 measures 24 bills.
-- **Confidence.** Gemini gave 1.0, 0.95 and 0.95. These three bills do not show whether it gives a low value to a bill it reads wrongly.
-- **Two requests at the same moment.** Two uploads or approvals can still bill one order twice. Module 3 closes this.
-- **The right order for a wrong amount.** The bill is held against the closest open order, which can be another order of the same supplier. In Module 5 the owner can choose the order.
+- **A real payment company.** The gateway is a file on this computer. A real one can answer late or not at all.
+- **An upgrade of a real shop.** The upgrade was tested on small invented databases.
+- **Bank details outside the audit trail.** The page of a single bill still shows full bank details. Module 4 corrects that.
+- **Time on every page.** The Audit page and the week's totals use India time. The page of a bill and "Recent Activity" still show UTC.
