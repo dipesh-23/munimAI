@@ -1,11 +1,12 @@
 """MunimAI Flask application."""
 
-from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response, send_from_directory
+from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response
 from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 import logging
 import math
+import os
 import re
 
 # Configure logging
@@ -17,17 +18,18 @@ logger = logging.getLogger(__name__)
 
 from src.audit import entries as audit_entries, record
 from src.db import get_connection, init_db, load_all_data
-from src.auth import login, get_session_user, delete_session, verify_password, get_user, hash_password
+from src.auth import login, get_session_user, delete_session, verify_password, get_user
 from src.dashboard import rupees, shown
 from src.explain import bill_counts, bill_view, latest_bills, money
 from src.masking import mask_account, mask_ifsc, mask_text, mask_upi
 from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, week_total
 
 # Import RAG functions
-from src.rag import get_policy, search as search_policy, found_rule_ids
+from src.rag import get_policy, search as search_policy
 
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024  # an upload may have 10 MB
 
 # For templates: {{ value|shown }}, {{ amount|rupees }} and {{ amount|money }} write "Not read" for a missing value
 app.jinja_env.filters.update(shown=shown, rupees=rupees, money=money)
@@ -51,7 +53,6 @@ except Exception as e:
 logger.info("Loading payment policy...")
 try:
     # Use fake embeddings if no API key (for tests)
-    import os
     if not os.getenv("GEMINI_API_KEY"):
         logger.warning("No API key found, policy search will be disabled")
         policy_rules = []
@@ -59,7 +60,7 @@ try:
         policy_rules = get_policy()
         logger.info("Policy loaded: %d rules", len(policy_rules))
 except Exception as e:
-    logger.error("Failed to load policy: %s", e, exc_info=True)
+    logger.error("Failed to load policy: %s", type(e).__name__)
     policy_rules = []
 
 
@@ -128,6 +129,12 @@ def next_number(conn, table, column, prefix):
     return f"{prefix}{max([int(number.group(1)) for number in used if number], default=0) + 1:03d}"
 
 
+@app.errorhandler(413)
+def too_large(error):
+    """The file, or anything else that was sent, is over the limit."""
+    return jsonify({"error": "This file is larger than 10 MB. Please choose a smaller one."}), 413
+
+
 # ============================================================
 # Routes: Authentication
 # ============================================================
@@ -147,9 +154,9 @@ def login_page():
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
-    data = request.json
-    email = data.get("email", "").strip()
-    password = data.get("password", "")
+    data = posted()
+    email = text_of(data, "email")
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
 
     if not email or not password:
         return jsonify({"error": "Email and password required"}), 400
@@ -165,7 +172,8 @@ def api_login():
 
     # Set session cookie
     resp = make_response(jsonify({"success": True}))
-    resp.set_cookie("session_id", session_id, httponly=True, max_age=24*60*60)  # 24 hours
+    # Scripts cannot read the cookie, and other sites cannot use it to send a form
+    resp.set_cookie("session_id", session_id, httponly=True, samesite="Lax", secure=request.is_secure, max_age=24*60*60)  # 24 hours
     return resp
 
 
@@ -180,7 +188,7 @@ def api_logout():
             conn.close()
 
     resp = make_response(jsonify({"success": True}))
-    resp.set_cookie("session_id", "", expires=0)
+    resp.set_cookie("session_id", "", expires=0, httponly=True, samesite="Lax", secure=request.is_secure)
     return resp
 
 
@@ -248,91 +256,51 @@ def api_get_settings():
         conn.close()
 
 
-@app.route("/api/settings/autopay", methods=["POST"])
-def api_update_autopay_limit():
+def save_limit(column, message):
+    """
+    Change one limit in the shop row, after the owner's password. Leaves an audit entry.
+    
+    column: "autopay_limit" or "weekly_budget", never something that was sent
+    """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    autopay_limit = data.get("autopay_limit")
-    
-    if autopay_limit is None or autopay_limit < 0:
-        return jsonify({"error": "Invalid autopay limit"}), 400
-    
+    data = posted()
+    value, password = data.get(column), data.get("password")
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not is_number or not 0 <= value < 1e12:  # not-a-number fails this comparison too
+        return jsonify({"error": "The amount must be a number, zero or more."}), 400
+    if not password or not isinstance(password, str):
+        return jsonify({"error": "Enter your password to change this limit."}), 400
+
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
+        if not password_is_right(conn, user, password, field=column):
+            return jsonify({"error": "Incorrect password"}), 401
         # There is one shop row. If it is missing, say so: never invent the other limits.
-        before = cursor.execute("SELECT autopay_limit FROM shop LIMIT 1").fetchone()
+        before = conn.execute(f"SELECT {column} FROM shop LIMIT 1").fetchone()
         if before is None:
             return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
-        cursor.execute("UPDATE shop SET autopay_limit = ?", (autopay_limit,))
-        record(conn, "settings_change", actor=user, field="autopay_limit", amount=autopay_limit,
-               earlier_amount=before["autopay_limit"])
-        
+        conn.execute(f"UPDATE shop SET {column} = ?", (value,))
+        record(conn, "settings_change", actor=user, field=column, amount=value, earlier_amount=before[column])
         conn.commit()
-        
-        logger.info(f"Autopay limit updated to ₹{autopay_limit} by {user}")
-        
-        # Saving a limit never changes an invoice. Only decide_payment() decides,
-        # and only the owner approves an invoice that is held.
-        return jsonify({
-            "success": True,
-            "autopay_limit": autopay_limit,
-            "message": "Limit saved. Invoices that are already held stay held until you approve them."
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to update autopay limit: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
     finally:
         conn.close()
+
+    return jsonify({"success": True, column: value, "message": message})
+
+
+@app.route("/api/settings/autopay", methods=["POST"])
+def api_update_autopay_limit():
+    # Saving a limit never changes an invoice. Only decide_payment() decides,
+    # and only the owner approves an invoice that is held.
+    return save_limit("autopay_limit", "Limit saved. Invoices that are already held stay held until you approve them.")
 
 
 @app.route("/api/settings/budget", methods=["POST"])
 def api_update_weekly_budget():
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    data = request.json
-    weekly_budget = data.get("weekly_budget")
-    
-    if weekly_budget is None or weekly_budget < 0:
-        return jsonify({"error": "Invalid weekly budget"}), 400
-    
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # There is one shop row. If it is missing, say so: never invent the other limits.
-        before = cursor.execute("SELECT weekly_budget FROM shop LIMIT 1").fetchone()
-        if before is None:
-            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
-        cursor.execute("UPDATE shop SET weekly_budget = ?", (weekly_budget,))
-        record(conn, "settings_change", actor=user, field="weekly_budget", amount=weekly_budget,
-               earlier_amount=before["weekly_budget"])
-        
-        conn.commit()
-        
-        logger.info(f"Weekly budget updated to ₹{weekly_budget} by {user}")
-        
-        return jsonify({
-            "success": True,
-            "weekly_budget": weekly_budget
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to update weekly budget: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return save_limit("weekly_budget", "Budget saved. It counts from the next bill on.")
 
 
 @app.route("/api/suppliers", methods=["GET"])
@@ -372,10 +340,8 @@ def api_get_supplier_details(supplier_id):
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    password = data.get("password", "")
-
-    if not password:
+    password = posted().get("password")
+    if not password or not isinstance(password, str):
         return jsonify({"error": "Password required to view full details"}), 400
 
     conn = get_connection()
@@ -419,7 +385,7 @@ def supplier_problem(name, account_no, ifsc, upi_id):
     if not re.fullmatch(r"[A-Z0-9]{6,20}", account_no):
         return "The account number must have 6 to 20 letters or digits, without spaces."
     if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
-        return "The IFSC must have 4 letters, a zero, and 6 letters or digits, such as TEST0001234."
+        return "The IFSC must have 4 letters, a zero, and 6 letters or digits, such as ABCD0123456."
     if upi_id and not re.fullmatch(r"[\w.\-]+@[A-Za-z]+", upi_id):
         return "The UPI ID must look like name@bank."
     return None
@@ -559,6 +525,7 @@ def api_get_invoices():
         for invoice in invoices:
             # The saved order may be only the closest one, so say whether it fits
             invoice["order_matches"] = order_matches(invoice.pop("checks"))
+            invoice["supplier_name"], invoice["invoice_no"] = mask_text(invoice["supplier_name"]), mask_text(invoice["invoice_no"])
         
         return jsonify({
             "success": True,
@@ -580,27 +547,22 @@ def api_get_duplicate_metrics():
         from src.duplicate_tracker import get_duplicate_stats
         stats = get_duplicate_stats()
         
-        logger.info(f"Duplicate stats requested: {stats}")
-        
         return jsonify({
             "success": True,
             **stats
         })
     
     except Exception as e:
-        logger.error(f"Error getting duplicate metrics: {e}", exc_info=True)
+        logger.error("Error getting duplicate metrics: %s", type(e).__name__)
         return jsonify({
             "success": False,
-            "error": str(e),
+            "error": "The duplicates could not be counted.",
             "total_count": 0,
             "total_amount_blocked": 0
         }), 500
 
 
-@app.route("/test-api")
-def test_api_page():
-    """Test page for API endpoints."""
-    return send_from_directory(".", "test_api.html")
+
 @app.route("/api/invoices/audit", methods=["GET"])
 def api_invoice_audit():
     """Get the audit entries that belong to an invoice, the newest first."""
@@ -772,17 +734,17 @@ def api_match_invoice_to_order():
     from src.order_matcher import choose_order
     from src.supplier_matcher import find_matching_suppliers
 
-    data = request.json
-    supplier_name = data.get("supplier_name", "").strip()
-    invoice_amount = data.get("invoice_amount")
-    invoice_date = data.get("invoice_date", "").strip()
-    supplier_id = data.get("supplier_id", "").strip() or None
+    data = posted()
+    supplier_name, invoice_date = text_of(data, "supplier_name"), text_of(data, "invoice_date")
+    invoice_amount, supplier_id = data.get("invoice_amount"), text_of(data, "supplier_id") or None
 
     if not all([supplier_name, invoice_amount, invoice_date]):
         return jsonify({"error": "supplier_name, invoice_amount, and invoice_date are required"}), 400
 
     try:
         invoice_amount = float(invoice_amount)
+        if not math.isfinite(invoice_amount):
+            raise ValueError
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid amount"}), 400
 
@@ -819,7 +781,8 @@ def api_get_order_invoices(order_id):
         """, (order_id,))
         
         rows = cursor.fetchall()
-        invoices = [dict(row) for row in rows]
+        invoices = [{**dict(row), "supplier_name": mask_text(row["supplier_name"]), "invoice_no": mask_text(row["invoice_no"])}
+                    for row in rows]
         
         return jsonify({
             "success": True,
@@ -841,9 +804,8 @@ def answer_after_password(invoice_id, action, what):
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.get_json()
-    password = data.get("password", "") if data else ""
-    if not password:
+    password = posted().get("password")
+    if not password or not isinstance(password, str):
         return jsonify({"error": f"Password required to {what} invoice"}), 400
 
     conn = get_connection()
@@ -896,8 +858,7 @@ def api_chat():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    message = data.get("message", "").strip()
+    message = text_of(posted(), "message")
     
     if not message:
         return jsonify({"error": "Message cannot be empty"}), 400
@@ -1043,8 +1004,7 @@ def api_chat_upload_invoice():
     
     try:
         file.save(str(file_path))
-        logger.info(f"Saved invoice file from chat: {file_path}")
-        
+
         # Step 1: Read the invoice. A record is saved even if the reading failed.
         result = read_invoice(str(file_path), uploaded_by=user)
         invoice_id = result["invoice_id"]
@@ -1283,12 +1243,29 @@ def api_export_dashboard():
         return jsonify({"error": "Invalid format"}), 400
 
 
+def for_export(value):
+    """
+    A value for an export: bank details masked, and never a formula. A spreadsheet runs a
+    text that starts with =, +, - or @, so such a text gets an apostrophe in front.
+    """
+    text = mask_text(shown(value))
+    return "'" + text if text.lstrip()[:1] in ("=", "+", "-", "@") else text
+
+
+def decision_line(row):
+    """One saved decision as a sentence for an export, without emojis and the rupee sign."""
+    from src.dashboard import log_line
+    line = log_line({**row, "supplier_name": mask_text(row.get("supplier_name")), "invoice_no": mask_text(row.get("invoice_no"))})
+    for sign in ("✅", "⏸️", "🚫", "🚩", "⚠️"):
+        line = line.replace(sign, "")
+    return line.replace("₹", "Rs ").strip()
+
+
 def export_csv(summary, payments, held, recent_activity):
     """Export dashboard data as CSV."""
     import csv
     import io
     from flask import Response
-    from src.dashboard import log_line
     
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1308,8 +1285,8 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Paid At", "Decision"])
     for p in payments:
         writer.writerow([
-            shown(p.get("invoice_no")),
-            shown(p.get("supplier_name")),
+            for_export(p.get("invoice_no")),
+            for_export(p.get("supplier_name")),
             rupees(p.get("amount"), sign="Rs "),
             p.get("paid_at", "")[:19] if p.get("paid_at") else "",
             p.get("decision", "")
@@ -1321,8 +1298,8 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Decision", "Reason", "Decided At"])
     for h in held:
         writer.writerow([
-            shown(h.get("invoice_no")),
-            shown(h.get("supplier_name")),
+            for_export(h.get("invoice_no")),
+            for_export(h.get("supplier_name")),
             rupees(h.get("amount"), sign="Rs "),
             h.get("decision", ""),
             h.get("reason", ""),
@@ -1334,15 +1311,8 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["AUDIT LOG - PAYMENT DECISIONS"])
     writer.writerow(["Decision Summary"])
     for r in recent_activity:
-        # Generate plain language line and remove emojis
-        line = log_line(r)
-        # Remove rupee symbol and emojis, replace with Rs
-        line = line.replace("₹", "Rs ")
-        # Remove common emojis
-        line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-        line = line.replace("🚩", "").replace("⚠️", "")
-        line = line.strip()
-        writer.writerow([line])
+        line = decision_line(r)
+        writer.writerow([for_export(line)])
     
     output.seek(0)
     
@@ -1363,7 +1333,6 @@ def export_excel(summary, payments, held, recent_activity):
         from openpyxl.utils import get_column_letter
         import io
         from flask import send_file
-        from src.dashboard import log_line
         
         # Create workbook
         wb = openpyxl.Workbook()
@@ -1408,8 +1377,8 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, p in enumerate(payments, 2):
-            ws_paid.cell(row, 1, shown(p.get("invoice_no")))
-            ws_paid.cell(row, 2, shown(p.get("supplier_name")))
+            ws_paid.cell(row, 1, for_export(p.get("invoice_no")))
+            ws_paid.cell(row, 2, for_export(p.get("supplier_name")))
             ws_paid.cell(row, 3, rupees(p.get("amount"), sign="Rs "))
             ws_paid.cell(row, 4, p.get("paid_at", "")[:19] if p.get("paid_at") else "")
             ws_paid.cell(row, 5, p.get("decision", ""))
@@ -1428,8 +1397,8 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, h in enumerate(held, 2):
-            ws_flagged.cell(row, 1, shown(h.get("invoice_no")))
-            ws_flagged.cell(row, 2, shown(h.get("supplier_name")))
+            ws_flagged.cell(row, 1, for_export(h.get("invoice_no")))
+            ws_flagged.cell(row, 2, for_export(h.get("supplier_name")))
             ws_flagged.cell(row, 3, rupees(h.get("amount"), sign="Rs "))
             ws_flagged.cell(row, 4, h.get("decision", ""))
             ws_flagged.cell(row, 5, h.get("reason", ""))
@@ -1446,16 +1415,9 @@ def export_excel(summary, payments, held, recent_activity):
         ws_audit.column_dimensions['A'].width = 100
         
         for row, r in enumerate(recent_activity, 2):
-            # Generate plain language line and remove emojis
-            line = log_line(r)
-            # Remove rupee symbol and emojis, replace with Rs
-            line = line.replace("₹", "Rs ")
-            # Remove common emojis
-            line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-            line = line.replace("🚩", "").replace("⚠️", "")
-            line = line.strip()
+            line = decision_line(r)
             
-            ws_audit.cell(row, 1, line)
+            ws_audit.cell(row, 1, for_export(line))
             ws_audit.cell(row, 1).alignment = Alignment(wrap_text=True, vertical='top')
         
         # Save to BytesIO
@@ -1479,6 +1441,7 @@ def export_excel(summary, payments, held, recent_activity):
 def export_pdf(summary, payments, held, recent_activity, include_charts=False):
     """Export dashboard data as PDF."""
     try:
+        from xml.sax.saxutils import escape
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import letter, A4
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
@@ -1487,7 +1450,6 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
         from reportlab.lib.enums import TA_CENTER, TA_LEFT
         import io
         from flask import send_file
-        from src.dashboard import log_line
         
         # Create PDF buffer
         buffer = io.BytesIO()
@@ -1552,8 +1514,8 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             paid_data = [['Invoice No', 'Supplier', 'Amount', 'Paid At']]
             for p in payments[:10]:  # Limit to 10 for PDF
                 paid_data.append([
-                    shown(p.get("invoice_no")),
-                    shown(p.get("supplier_name"))[:20],  # Truncate long names
+                    for_export(p.get("invoice_no")),
+                    for_export(p.get("supplier_name"))[:20],  # Truncate long names
                     rupees(p.get("amount"), sign="Rs "),
                     p.get("paid_at", "")[:10] if p.get("paid_at") else ""
                 ])
@@ -1578,8 +1540,8 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             flagged_data = [['Invoice No', 'Supplier', 'Amount', 'Reason']]
             for h in held[:10]:  # Limit to 10 for PDF
                 flagged_data.append([
-                    shown(h.get("invoice_no")),
-                    shown(h.get("supplier_name"))[:20],
+                    for_export(h.get("invoice_no")),
+                    for_export(h.get("supplier_name"))[:20],
                     rupees(h.get("amount"), sign="Rs "),
                     h.get("reason", "")[:30] if h.get("reason") else ""
                 ])
@@ -1615,14 +1577,7 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             )
             
             for r in recent_activity[:30]:  # Limit to 30 for PDF
-                # Generate plain language line and remove emojis
-                line = log_line(r)
-                # Remove rupee symbol and emojis, replace with Rs
-                line = line.replace("₹", "Rs ")
-                # Remove common emojis
-                line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-                line = line.replace("🚩", "").replace("⚠️", "")
-                line = line.strip()
+                line = decision_line(r)
                 
                 # Add status prefix
                 if r.get("decision") == "autopaid":
@@ -1632,7 +1587,7 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
                 elif r.get("decision") == "blocked":
                     line = "[BLOCKED] " + line
                 
-                elements.append(Paragraph(line, audit_style))
+                elements.append(Paragraph(escape(line), audit_style))  # < and & stay text
         
         # Build PDF
         doc.build(elements)
@@ -1652,4 +1607,4 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=8000, debug=True)
+    app.run(host="127.0.0.1", port=8000, debug=os.environ.get("MUNIMAI_DEBUG") == "1")

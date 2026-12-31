@@ -93,11 +93,11 @@ def find_matching_suppliers(name: str, threshold: float = 1.0) -> List[Dict]:
             if name_normalized == supplier_name_normalized:
                 supplier["similarity"] = 1.0
                 matches.append(supplier)
-                logger.info(f"✅ EXACT match found: '{name}' = '{supplier['name']}' (ID: {supplier['supplier_id']})")
+                logger.info("The bill belongs to supplier %s", supplier["supplier_id"])
                 break  # The active supplier comes first
         
         if not matches:
-            logger.info(f"❌ No exact match found for supplier: '{name}'")
+            logger.info("No supplier on file has the name on this bill")
         
         return matches
     

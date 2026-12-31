@@ -103,7 +103,7 @@ def extract_invoice_data(image_path: str, mime_type: Optional[str] = None, attem
         FileNotFoundError: If file doesn't exist
         ValueError: If the file is damaged or its format is unsupported
     """
-    logger.info(f"Extracting invoice data from: {image_path}")
+    logger.info("Reading an uploaded bill")
     
     result = call_gemini_vision(
         image_path=image_path,
@@ -132,7 +132,7 @@ def parse_invoice_json(json_str: str) -> dict:
     try:
         data = json.loads(json_str)
     except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse JSON: {e}")
+        logger.error("Failed to parse JSON: %s", type(e).__name__)
         raise ValueError(f"Invalid JSON response from AI: {e}")
     
     if not isinstance(data, dict):
@@ -332,7 +332,7 @@ def save_invoice_to_db(
     
     except Exception as e:
         conn.rollback()
-        logger.error(f"Failed to save invoice to database: {e}")
+        logger.error("Failed to save invoice to database: %s", type(e).__name__)
         raise RuntimeError(f"Database error: {e}")
     
     finally:

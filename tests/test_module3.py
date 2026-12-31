@@ -584,9 +584,9 @@ ACTIONS = {
                     {"actor": OWNER, "order_id": "PO-900", "supplier_id": "SUP001", "amount": 200}),
     "order changed": ("order_change", nothing, lambda o, g: o.put("/api/orders/PO-006", json=order()),
                       {"actor": OWNER, "order_id": "PO-006", "amount": 200, "earlier_amount": 5400}),
-    "budget": ("settings_change", nothing, lambda o, g: o.post("/api/settings/budget", json={"weekly_budget": 70000}),
+    "budget": ("settings_change", nothing, lambda o, g: o.post("/api/settings/budget", json={"weekly_budget": 70000, "password": "demo123"}),
                {"actor": OWNER, "field": "weekly_budget", "amount": 70000, "earlier_amount": 60000}),
-    "auto-pay limit": ("settings_change", nothing, lambda o, g: o.post("/api/settings/autopay", json={"autopay_limit": 9000}),
+    "auto-pay limit": ("settings_change", nothing, lambda o, g: o.post("/api/settings/autopay", json={"autopay_limit": 9000, "password": "demo123"}),
                        {"actor": OWNER, "field": "autopay_limit", "amount": 9000, "earlier_amount": 10000}),
 }
 
@@ -691,7 +691,7 @@ def test_no_secret_reaches_the_audit_trail(owner, gemini):
     ask("/api/suppliers", upi_id=upi, password=password, **supplier)
     ask("/api/suppliers/SUP001/details", password=password)
     ask("/api/orders", **order(order_id="PO-900", item=words))
-    ask("/api/settings/budget", weekly_budget=70000)
+    ask("/api/settings/budget", weekly_budget=70000, password=password)
 
     rows = audit_rows()
     assert {"login", "login_failed", "upload", "extraction", "decision", "duplicate", "password_refused", "approval",

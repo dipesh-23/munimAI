@@ -510,8 +510,8 @@ def test_a_missing_shop_row_is_held(shop):
 def test_settings_routes_do_not_invent_values_when_the_shop_row_is_missing(owner):
     run_sql("DELETE FROM shop")
     replies = [owner.get("/api/settings"),
-               owner.post("/api/settings/autopay", json={"autopay_limit": 5000}),
-               owner.post("/api/settings/budget", json={"weekly_budget": 5000})]
+               owner.post("/api/settings/autopay", json={"autopay_limit": 5000, "password": "demo123"}),
+               owner.post("/api/settings/budget", json={"weekly_budget": 5000, "password": "demo123"})]
     for reply in replies:
         assert reply.status_code != 200
         assert "Shop settings are missing" in reply.get_json()["error"]
@@ -567,7 +567,7 @@ def test_saving_the_auto_pay_limit_changes_no_invoice(owner):
                matched_order_id = 'PO-006' WHERE invoice_id = ?""", (HOLD, invoice_id))
     before = saved_invoice(invoice_id)
 
-    reply = owner.post("/api/settings/autopay", json={"autopay_limit": 20000})
+    reply = owner.post("/api/settings/autopay", json={"autopay_limit": 20000, "password": "demo123"})
 
     assert reply.status_code == 200
     assert "invoices_moved" not in reply.get_json()

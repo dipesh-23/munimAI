@@ -281,11 +281,8 @@ def call_gemini_vision(
     while attempt < max_retries:
         try:
             logger.info(
-                "Calling Gemini Vision (attempt %d/%d, file=%s, mime=%s)",
-                attempt + 1,
-                max_retries,
-                file_path.name,
-                mime_type,
+                "Calling Gemini Vision (attempt %d/%d, mime=%s)",
+                attempt + 1, max_retries, mime_type,
             )
             
             response = model.generate_content(

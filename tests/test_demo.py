@@ -176,3 +176,132 @@ def test_a_wrong_order_is_refused(owner, changes):
     for reply in [owner.post("/api/orders", json={**NEW_ORDER, **changes}), owner.put("/api/orders/PO-006", json={**NEW_ORDER, **changes})]:
         assert (reply.status_code, bool(reply.get_json()["error"])) == (400, True)
     assert run_sql("SELECT * FROM orders") == before
+
+
+# ============================================================
+# Part 2: what leaves the server
+# ============================================================
+
+ACCOUNT, UPI, IFSC = "FAKE0077665544", "hiddenperson@okbank", "ZZZZ0987654"
+SCRIPT = "<img src=x onerror=alert(1)>"
+PLACES = ["/dashboard", "/invoices", "/invoice/{0}", "/invoice/{0}/result", "/invoice/{0}/failed-checks", "/upload-invoice", "/chat",
+          "/orders", "/suppliers", "/settings", "/audit", "/api/invoices", "/api/invoices/audit", "/api/audit-log",
+          "/api/suppliers", "/api/suppliers/audit", "/api/orders", "/api/orders/PO-006/invoices", "/api/metrics/duplicates",
+          "/api/settings", "/api/dashboard/export?format=csv", "/api/dashboard/export?format=excel", "/api/dashboard/export?format=pdf"]
+
+
+def read_everything(owner, number):
+    from tests.test_module2 import export_text
+    texts = {}
+    for place in PLACES:
+        if "export" in place:
+            texts[place] = export_text(owner, place.split("=")[1])
+        else:
+            reply = owner.get(place.format(number))
+            assert reply.status_code == 200, place
+            texts[place] = reply.get_data(as_text=True)
+    return texts
+
+
+def test_no_full_bank_detail_leaves_the_server(owner, gemini, caplog):
+    caplog.set_level("DEBUG")
+    run_sql("UPDATE suppliers SET account_no = ?, ifsc = ?, upi_id = ? WHERE supplier_id = 'SUP001'", (ACCOUNT, IFSC, UPI))
+    upload_bill(owner, gemini)  # paid
+    changed = {"account_no": "FAKE0099887766", "ifsc": "YYYY0123456", "upi_id": "otherperson@okbank"}
+    reply = upload(owner, gemini, bill(invoice_no=f"7 {ACCOUNT}", supplier_name="Sharma Traders", **changed), name=f"{ACCOUNT}.png")
+    texts = {**read_everything(owner, 2), "the upload reply": reply.get_data(as_text=True), "the log": caplog.text}
+    on_file = [value for s in run_sql("SELECT * FROM suppliers") for value in (s["account_no"], s["ifsc"], s["upi_id"]) if value]
+    leaks = [(place, secret[:4]) for place, text in texts.items() for secret in [*on_file, *changed.values(), "77665544"] if secret in text]
+    assert leaks == []
+    assert "XXXXXX5544" in texts["/invoice/{0}"] and "XXXXXX7766" in texts["/invoice/{0}"]
+
+
+def test_data_goes_into_pages_as_text(owner, gemini, password):
+    row = upload_bill(owner, gemini, supplier_name=SCRIPT, invoice_no=SCRIPT + "1")
+    assert add_supplier(owner, name=SCRIPT).status_code == 200
+    assert owner.post("/api/orders", json={**NEW_ORDER, "item": SCRIPT}).status_code == 200
+    run_sql("UPDATE invoices SET matched_order_id = 'PO-025'")
+    for place, text in read_everything(owner, row["invoice_id"]).items():
+        if not place.startswith("/api"):
+            assert SCRIPT not in text, place
+
+
+def test_no_template_puts_stored_data_into_a_page_as_code():
+    """innerHTML is used only for parts that the server wrote, or for a fixed text."""
+    allowed = {"_approve_box.html": 1, "upload_invoice.html": 1, "chat.html": 1}
+    found = {}
+    for path in (PROJECT / "templates").glob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        assert "|safe" not in text and "| safe" not in text, path.name
+        if "innerHTML" in text and path.name != "invoice_result.html":  # this file is not used any more
+            found[path.name] = text.count("innerHTML")
+    assert found == allowed
+    assert "invoice_result.html" not in (PROJECT / "app.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("start", ["=", "+", "-", "@", " ="])
+def test_a_name_is_never_a_formula_in_an_export(owner, start):
+    import io
+    import openpyxl
+    save_record(supplier_name=start + "1+1", invoice_no=start + "2+2")
+    text = owner.get("/api/dashboard/export?format=csv").get_data(as_text=True)
+    if start != "@":  # a text with @ is masked like a UPI ID
+        assert f"'{start}1+1" in text
+    assert f",{start}1+1" not in text and f"\n{start}2+2" not in text
+    book = openpyxl.load_workbook(io.BytesIO(owner.get("/api/dashboard/export?format=excel").data))
+    cells = [c for sheet in book for row in sheet.iter_rows() for c in row if c.value is not None]
+    assert not [c.value for c in cells if c.data_type == "f" or str(c.value).lstrip()[:1] in tuple("=+-@")]
+
+
+def test_the_pdf_export_copes_with_signs_in_a_name(owner):
+    save_record(supplier_name="<b>A & Sons", invoice_no="1<2")
+    assert owner.get("/api/dashboard/export?format=pdf").status_code == 200
+
+
+# ============================================================
+# Part 2: what enters the server
+# ============================================================
+
+@pytest.mark.parametrize("address, field", [("/api/settings/budget", "weekly_budget"), ("/api/settings/autopay", "autopay_limit")])
+def test_a_limit_changes_only_with_the_password_and_a_real_number(owner, password, address, field):
+    before = run_sql("SELECT * FROM shop")
+    for value in ["5000", "text", None, -1, True, [], 1e400]:
+        assert owner.post(address, json={field: value, "password": password}).status_code == 400, value
+    for body in ['{"%s": NaN, "password": "x"}' % field, "NaN", "[]", "not json", ""]:
+        assert owner.post(address, data=body, content_type="application/json").status_code == 400, body
+    assert owner.post(address, json={field: 5000}).status_code == 400
+    assert owner.post(address, json={field: 5000, "password": "wrong"}).status_code == 401
+    assert run_sql("SELECT * FROM shop") == before
+    assert owner.post(address, json={field: 5000, "password": password}).status_code == 200
+    assert run_sql(f"SELECT {field} FROM shop") == [{field: 5000}]
+
+
+def test_a_file_over_ten_megabytes_is_refused_with_a_clear_message(owner, gemini):
+    reply = upload(owner, gemini, bill(), content=b"x" * (10 * 1024 * 1024 + 1))
+    assert (reply.status_code, "larger than 10 MB" in reply.get_json()["error"]) == (413, True)
+    assert invoices() == [] and gemini.calls == []
+
+
+def test_the_login_cookie_is_protected(owner, password):
+    client = __import__("app").app.test_client()
+    details = {"email": "meera@gupta-stores.test", "password": password}
+    cookie = client.post("/api/login", json=details).headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Secure" not in cookie
+    assert "Secure" in client.post("/api/login", json=details, base_url="https://127.0.0.1").headers["Set-Cookie"]
+
+
+def test_the_test_page_is_gone_and_debug_mode_is_off(owner):
+    assert owner.get("/test-api").status_code == 404
+    assert "debug=True" not in (PROJECT / "app.py").read_text(encoding="utf-8")
+
+
+def test_broken_requests_never_crash_the_app(owner):
+    from app import app
+    addresses = [rule.rule.replace("<int:invoice_id>", "1").replace("<order_id>", "PO-006").replace("<supplier_id>", "SUP001")
+                 for rule in app.url_map.iter_rules() if {"POST", "PUT"} & rule.methods and "logout" not in rule.rule]
+    assert len(addresses) >= 10
+    for address in addresses:
+        for body in ["", "not json", "[]", "null", '{"message": 5, "password": 5, "email": [], "supplier_id": 7, "order_date": {}}']:
+            for method in (owner.post, owner.put):
+                status = method(address, data=body, content_type="application/json").status_code
+                assert status in (400, 401, 404, 405, 415), (address, body, status)
