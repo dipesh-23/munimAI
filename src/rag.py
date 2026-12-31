@@ -21,7 +21,7 @@ HANDBOOK = Path(__file__).resolve().parent.parent / "handbook" / "payment-policy
 EMBEDDING_MODEL = "models/gemini-embedding-2"
 
 # A rule that is less similar to the question than this is ignored
-MIN_SCORE = 0.5
+MIN_SCORE = 0.65
 
 # Words that show that a question is about the rules
 _ABOUT_RULES = re.compile(

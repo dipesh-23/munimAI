@@ -166,7 +166,7 @@
 <script>
 let orders = [], bills = [];
 const at = id => document.getElementById(id);
-const money = amount => '₹' + amount.toLocaleString('en-IN');
+const money = amount => '₹' + amount.toLocaleString('en-IN', { minimumFractionDigits: amount % 1 ? 2 : 0, maximumFractionDigits: 2 });
 
 // Every value is written as text, so nothing in a name can become a part of the page.
 function add(parent, tag, className, text) {

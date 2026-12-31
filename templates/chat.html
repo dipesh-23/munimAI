@@ -7,7 +7,7 @@
     /* Chat full height layout with sidebar */
     .main-content {
         padding: 0 !important;
-        height: 100vh;
+        height: calc(100vh - {{ '2.75rem' if config.BANNER else '0rem' }});
         overflow: hidden;
         background: white !important;
     }
@@ -15,7 +15,7 @@
     .chat-container {
         display: flex;
         flex-direction: column;
-        height: 100vh;
+        height: calc(100vh - {{ '2.75rem' if config.BANNER else '0rem' }});
         width: 100%;
         background: white;
     }
@@ -101,6 +101,7 @@
     }
     
     .message-content { white-space: pre-wrap; }
+    .banner { margin: 0.25rem 1rem 0; }
     .cited { margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-gray); }
     .message-content strong {
         font-weight: 600;
@@ -495,7 +496,7 @@ function addInvoiceResult(data) {
     const lines = [
         ['Decision', bill.decision_label],
         ['Supplier', bill.supplier_name || 'Not read'],
-        ['Amount', bill.amount === null ? 'Not read' : '₹' + bill.amount.toLocaleString('en-IN')],
+        ['Amount', bill.amount === null ? 'Not read' : '₹' + bill.amount.toLocaleString('en-IN', { minimumFractionDigits: bill.amount % 1 ? 2 : 0, maximumFractionDigits: 2 })],
         ['Bill number', bill.invoice_no || 'Not read'],
         ['Date', bill.invoice_date || 'Not read'],
     ];

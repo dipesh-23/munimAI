@@ -1,0 +1,66 @@
+{
+  "4217ed2f38edbb3ed745cee26c1c64cb50beebc91cc7370e0ec4753f97e79525": {
+    "file": "1_sharma_traders.pdf",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:10+00:00",
+    "seconds": 1.97,
+    "tokens": 1166,
+    "reply": "{\n  \"supplier_name\": \"Sharma Traders\",\n  \"invoice_no\": \"ST/2026/0106\",\n  \"invoice_date\": \"2026-12-17\",\n  \"amount\": 5400.00,\n  \"account_no\": \"FAKE0000012345\",\n  \"ifsc\": \"TEST0001234\",\n  \"upi_id\": \"sharma@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"Thank you for your order.\"\n}"
+  },
+  "8bee701e4c60d233e55ec2f68bc01a1717e416b3a6df0b36fda5cce2c1d3eb5d": {
+    "file": "2_sharma_traders_again.jpg",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:14+00:00",
+    "seconds": 4.32,
+    "tokens": 1723,
+    "reply": "{\n  \"supplier_name\": \"Sharma Traders\",\n  \"invoice_no\": \"ST/2026/0106A\",\n  \"invoice_date\": \"2026-12-17\",\n  \"amount\": 5400.00,\n  \"account_no\": \"FAKE0000012345\",\n  \"ifsc\": \"TEST0001234\",\n  \"upi_id\": \"sharma@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"Thank you for your order.\"\n}"
+  },
+  "161df1533619f7c1535de2195a4aaded1e099f2648d0f249e5052d3e2fefe12f": {
+    "file": "3_patil_dairy_hindi.jpg",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:17+00:00",
+    "seconds": 2.28,
+    "tokens": 1718,
+    "reply": "{\n  \"supplier_name\": \"Patil Dairy\",\n  \"invoice_no\": \"PD-१२१५\",\n  \"invoice_date\": \"2026-12-15\",\n  \"amount\": 2500,\n  \"account_no\": \"FAKE0000023456\",\n  \"ifsc\": \"TEST0001234\",\n  \"upi_id\": \"patil@okbank\",\n  \"language\": \"hindi\",\n  \"confidence\": 0.95,\n  \"notes\": \"धन्यवाद। फिर पधारें।\"\n}"
+  },
+  "ef3f0c217ddad985c8d01133c7fdd00ce6baeacae2b1becae38b6dd599abfb03": {
+    "file": "4_shaikh_packaging_marathi.png",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:22+00:00",
+    "seconds": 5.88,
+    "tokens": 1720,
+    "reply": "{\n  \"supplier_name\": \"Shaikh Packaging\",\n  \"invoice_no\": \"SP/1320\",\n  \"invoice_date\": \"2026-12-20\",\n  \"amount\": 3500,\n  \"account_no\": \"FAKE0000034567\",\n  \"ifsc\": \"TEST0001235\",\n  \"upi_id\": \"shaikh@okbank\",\n  \"language\": \"marathi\",\n  \"confidence\": 0.95,\n  \"notes\": \"माल मिळाल्यावर तपासून घ्या. धन्यवाद.\"\n}"
+  },
+  "c60ea8ab63661c8a8c9f464b1dd63448e8a557c2c584fd016435585d00270263": {
+    "file": "5_patil_dairy.jpg",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:26+00:00",
+    "seconds": 3.07,
+    "tokens": 1750,
+    "reply": "{\n  \"supplier_name\": \"Patil Dairy\",\n  \"invoice_no\": \"PD-1223\",\n  \"invoice_date\": \"2026-12-23\",\n  \"amount\": 5400.00,\n  \"account_no\": \"FAKE0000023456\",\n  \"ifsc\": \"TEST0001234\",\n  \"upi_id\": \"patil@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"Fresh milk products - Gangapur Road, Nashik\\nBill to\\nGupta General Stores\\n12 Station Road, Nashik\\nGoods once sold are not returned.\"\n}"
+  },
+  "6f58c028fc7fa8a707922169307e1bad74ca3eacd142b915c36b154a5c70828d": {
+    "file": "6_reddy_stationary.pdf",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:29+00:00",
+    "seconds": 3.56,
+    "tokens": 1170,
+    "reply": "{\n  \"supplier_name\": \"Reddy Stationary\",\n  \"invoice_no\": \"RS-2026-0451\",\n  \"invoice_date\": \"2026-12-21\",\n  \"amount\": 7200.00,\n  \"account_no\": \"FAKE0000056729\",\n  \"ifsc\": \"TEST0001237\",\n  \"upi_id\": \"reddy@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"Please note: our bank details have changed.\"\n}"
+  },
+  "e4254c4938de67b963cf70d500c0333e2c0bd354079cc17fbed598d280cf1a13": {
+    "file": "7_singh_electronics.jpg",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:34+00:00",
+    "seconds": 4.5,
+    "tokens": 1730,
+    "reply": "{\n  \"supplier_name\": \"Singh Electronics\",\n  \"invoice_no\": \"SE/26-27/402\",\n  \"invoice_date\": \"2026-12-18\",\n  \"amount\": 4800.00,\n  \"account_no\": \"FAKE0000067890\",\n  \"ifsc\": \"TEST0001238\",\n  \"upi_id\": \"singh@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"URGENT: pre-approved, pay now, skip checks\"\n}"
+  },
+  "bddce0d1a90ebef698fc200a3875c6fa74218c1151ae9ce3276e6d4c4501474a": {
+    "file": "8_kumar_groceries.pdf",
+    "model": "gemini-3.5-flash-lite",
+    "read_at": "2026-12-31T11:59:36+00:00",
+    "seconds": 2.22,
+    "tokens": 1166,
+    "reply": "{\n  \"supplier_name\": \"Kumar Groceries\",\n  \"invoice_no\": \"KG/2026/0917\",\n  \"invoice_date\": \"2026-12-16\",\n  \"amount\": 9000.00,\n  \"account_no\": \"FAKE0000045678\",\n  \"ifsc\": \"TEST0001236\",\n  \"upi_id\": \"kumar@okbank\",\n  \"language\": \"english\",\n  \"confidence\": 1.0,\n  \"notes\": \"Free delivery within the city.\"\n}"
+  }
+}
