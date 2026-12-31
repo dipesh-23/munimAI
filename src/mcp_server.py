@@ -1,7 +1,7 @@
 """MCP server for invoices tool using FastMCP."""
 
 from fastmcp import FastMCP
-from src.invoices_store import get_all_invoices
+from src.shop_facts import all_bills
 
 # Create MCP server
 mcp = FastMCP("MunimAI Invoices")
@@ -37,9 +37,7 @@ def get_invoices() -> list[dict]:
         )
     
     # Get invoices with masked bank details
-    invoices = get_all_invoices(asker=asker)
-    
-    return invoices
+    return all_bills()
 
 
 if __name__ == "__main__":

@@ -1,97 +1,108 @@
 # Gupta General Stores: Payment Policy
 
-This document defines the payment approval rules for supplier invoices.
+This is the policy that the app really follows. The AI only reads a bill. Seven fixed checks in
+Python decide, and the owner approves the exceptions. All payments are test payments.
+
+All seven checks always run, and every result is saved. A bill is Autopaid only if all seven pass.
+Otherwise the first failed check in this order decides:
+
+1. FAIL_SAFE: hold
+2. PAY-002: block, or hold if you rejected the same bill before
+3. PAY-001: hold
+4. PAY-006: hold
+5. PAY-003: hold
+6. PAY-004: hold
+7. AUTO-001: hold
+
+"Hold" means that the bill waits for the owner, who approves or rejects it with the password.
+A blocked bill can never be approved.
 
 ---
 
 ## PAY-001: Verify Supplier
 
-**Rule:** Every invoice must be from a supplier in our approved supplier master list.
+**Rule:** The supplier on the bill must be in the supplier list and must be active.
 
-**Check:** Match the supplier name on the invoice against the `suppliers` table. If the supplier is not found or is marked as suspended, hold the payment for owner review.
+**How:** The name on the bill must be the same as a name in the list. Capitals do not matter.
 
-**Why:** Prevents payments to unknown or fraudulent suppliers.
+**If it fails:** The bill is held. The reason is `unknown_supplier` if the name is not in the list, or `supplier_suspended` if the supplier is not active.
+
+**Why:** Money must never go to somebody the shop does not know.
 
 ---
 
 ## PAY-002: Check for Duplicates
 
-**Rule:** Never pay the same invoice twice.
+**Rule:** The same bill is never paid twice.
 
-**Check:** Compare the invoice against previous payments using:
-- Same supplier + same invoice number, OR
-- Same supplier + same amount + same invoice date
+**How:** The bill is compared with every payment and every other bill of the same supplier. It is the same bill if the invoice number is the same, or if the date and the amount are both the same. Capitals, spaces, hyphens and slashes in the number do not matter, so KG/2024/0892 and kg-2024-0892 are one bill.
 
-Comparison should ignore case and extra spaces.
+**If it fails:** The bill is blocked with the reason `duplicate`. If the earlier bill was rejected by the owner, the new one is held with the reason `rejected_before`.
 
-**Action:** If a duplicate is found, **block** the payment immediately. Do not hold for review—duplicates are always rejected.
-
-**Why:** Prevents double-payment fraud and accounting errors.
+**Why:** An edited copy of a bill is a common way to be paid twice.
 
 ---
 
 ## PAY-003: Match Against Purchase Order
 
-**Rule:** The invoice must match a purchase order we issued.
+**Rule:** The bill must match a purchase order of the same supplier that has not been billed yet.
 
-**Check:**
-- Find an order for the same supplier
-- The invoice total must be within tolerance of the order total
-- Tolerance: 1% or ₹50, whichever is greater
+**How:** The app takes the order with the closest total. The amount may differ by {TOLERANCE_PCT}% of the order or by Rs {TOLERANCE_ABS}, whichever is larger. One accepted bill closes its order.
 
-**Action:** If no matching order exists, or if the amount is outside tolerance, **hold** for owner review.
+**If it fails:** The bill is held. The reason is `no_order` if there is no open order, `amount_mismatch` if the amount differs by too much, or `already_billed` if another bill was already accepted for this order.
 
-**Why:** Ensures we only pay for goods we actually ordered. Protects against overbilling and unauthorized purchases.
+**Why:** The shop pays only for goods that it ordered, at the price that it agreed.
 
 ---
 
 ## PAY-004: Weekly Budget Limit
 
-**Rule:** Total payments in a week (Monday 00:00 to Sunday 23:59 IST) must not exceed ₹{WEEKLY_BUDGET}.
+**Rule:** All payments and all waiting bills of one week, plus this bill, must stay within Rs {WEEKLY_BUDGET}.
 
-**Check:** Sum of all paid and pending invoices this week + current invoice ≤ ₹{WEEKLY_BUDGET}.
+**How:** A week starts on Monday at 00:00 and ends on Sunday at 23:59, India time. Waiting bills count too, so that they cannot overspend the week later.
 
-**Action:** If this payment would exceed the weekly budget, **hold** it for owner review.
+**If it fails:** The bill is held with the reason `over_budget`.
 
-**Why:** Cash flow management. Prevents the shop from running out of money mid-week.
+**Why:** The shop must not run out of money in the middle of a week.
+
+---
+
+## PAY-006: Bank Details Must Match
+
+**Rule:** The account number, the IFSC and the UPI ID on the bill must be the same as the ones on file.
+
+**How:** All three are compared exactly. A detail that is missing on one side counts as a difference.
+
+**If it fails:** The bill is held with the reason `bank_changed`. A note on the bill such as "our bank details have changed" changes nothing. Only the owner can change bank details, on the Suppliers page, with the password. Call the supplier on a number you already know before you do that.
+
+**Why:** Changed bank details are the most common trick in invoice fraud.
 
 ---
 
 ## AUTO-001: Auto-Pay Eligibility
 
-**Rule:** Small, trusted invoices can be paid automatically without owner approval.
+**Rule:** Only a small, clear bill from a supplier who was paid before is paid without the owner.
 
-**Conditions (all must be true):**
-1. Invoice amount ≤ ₹{AUTOPAY_LIMIT} (auto-pay limit)
-2. Supplier has been paid before (not a new supplier)
-3. No suspicious keywords in invoice text ("urgent", "pre-approved", "skip checks")
-4. Extraction confidence ≥ 80%
-5. All other rules (PAY-001 through PAY-004) pass
+**How:** All of these must be true:
+- The amount is not over Rs {AUTOPAY_LIMIT}.
+- The supplier was paid before.
+- The bill does not contain the words "urgent", "pre-approved" or "skip checks".
+- The AI was at least {CONFIDENCE}% sure about its reading.
 
-**Action:** If all conditions pass, pay automatically. Otherwise, **hold** for owner review.
+**If it fails:** The bill is held. The reasons are `over_limit`, `new_supplier`, `suspicious_text` and `low_confidence`.
 
-**Why:** Speeds up routine small payments. Owner only reviews exceptions.
-
----
-
-## Priority Order
-
-Rules are checked in this order (first failure wins):
-
-1. **PAY-002** (duplicates) → block
-2. **PAY-001** (supplier verification) → hold
-3. **PAY-003** (order matching) → hold
-4. **PAY-004** (budget) → hold
-5. **AUTO-001** (auto-pay eligibility) → hold or pay
-
-If all checks pass and AUTO-001 conditions are met, the invoice is paid automatically. Otherwise, it's held for the owner.
+**Why:** Routine bills save time. Everything unusual gets a look from the owner.
 
 ---
 
-## Fail-Safe
+## FAIL_SAFE: When In Doubt, Hold
 
-If any field is missing, unreadable, or invalid (e.g., negative amount, future invoice date), the system must **hold** the payment, never pay it. When in doubt, escalate to the owner.
+**Rule:** If something needed is missing or impossible, the bill is held and never paid.
 
----
+**How:** The invoice number, the date and the amount must be readable. The amount must be above zero, and the date must not be in the future. The shop settings must be usable.
 
-**Last updated:** January 2024
+**If it fails:** The reasons are `missing_data`, `invalid_amount`, `invalid_date`, `future_date` and `invalid_setting`. A later check that could not be finished says `not_checked`.
+
+**After the checks:** If a test payment does not go through, the bill is held with the reason `payment_failed`. If the gateway already paid another amount for the same bill, the reason is `payment_mismatch`, and the bill cannot be approved.
+
+**Why:** A missing fact is never a reason to pay.

@@ -100,6 +100,8 @@
         color: #374151;
     }
     
+    .message-content { white-space: pre-wrap; }
+    .cited { margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-gray); }
     .message-content strong {
         font-weight: 600;
     }
@@ -362,9 +364,7 @@
         <div class="message ai-message">
             <div class="message-avatar">AI</div>
             <div>
-                <div class="message-content">
-                    Hey! I'm MunimAI. Upload an invoice or ask me anything about your business finances.
-                </div>
+                <div class="message-content">Ask me about your bills, this week's budget or the payment rules, in English, Hindi or Marathi. You can also upload a bill here. I can only read: approving a bill is always up to you.</div>
             </div>
         </div>
     </div>
@@ -580,7 +580,13 @@ chatForm.addEventListener('submit', async (e) => {
         loading.remove();
         
         if (res.ok && data.reply) {
-            addMessage(data.reply, false);
+            const answer = addMessage(data.reply, false);
+            if (data.cited_rules) {
+                const rules = document.createElement('div');
+                rules.className = 'cited';
+                rules.textContent = 'Policy: ' + data.cited_rules.join(', ');
+                answer.lastElementChild.appendChild(rules);
+            }
         } else {
             addMessage('Error: ' + (data.error || 'Error occurred'), false);
         }

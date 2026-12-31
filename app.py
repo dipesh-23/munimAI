@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import time
 
 # Configure logging
 logging.basicConfig(
@@ -23,9 +24,6 @@ from src.dashboard import rupees, shown
 from src.explain import bill_counts, bill_view, latest_bills, money
 from src.masking import mask_account, mask_ifsc, mask_text, mask_upi
 from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, week_total
-
-# Import RAG functions
-from src.rag import get_policy, search as search_policy
 
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
@@ -48,20 +46,6 @@ try:
     finish_after_restart()
 except Exception as e:
     logger.error("Finishing old business failed: %s", type(e).__name__)
-
-# Load payment policy on startup (embeds rules once)
-logger.info("Loading payment policy...")
-try:
-    # Use fake embeddings if no API key (for tests)
-    if not os.getenv("GEMINI_API_KEY"):
-        logger.warning("No API key found, policy search will be disabled")
-        policy_rules = []
-    else:
-        policy_rules = get_policy()
-        logger.info("Policy loaded: %d rules", len(policy_rules))
-except Exception as e:
-    logger.error("Failed to load policy: %s", type(e).__name__)
-    policy_rules = []
 
 
 def get_current_user():
@@ -840,7 +824,7 @@ def api_reject_invoice(invoice_id):
 
 
 # ============================================================
-# Routes: Chat (placeholder until Module 1)
+# Routes: Chat
 # ============================================================
 
 @app.route("/chat")
@@ -871,91 +855,24 @@ def api_chat():
     if not user_data:
         return jsonify({"error": "User not found"}), 404
     
-    # Build system instruction with language preference
-    language_map = {"en": "English", "hi": "Hindi", "mr": "Marathi"}
-    language = language_map.get(user_data["language"], "English")
-    
     system_instruction = (
-        f"You are MunimAI, a specialized payment assistant for {user_data['name']}, owner of Gupta General Stores. "
-        f"\n\nYou help ONLY with:\n"
-        f"- Payment policies and rules (budgets, limits, approval processes)\n"
-        f"- Supplier invoices and purchase orders\n"
-        f"- Duplicate detection and verification\n"
-        f"- Auto-pay eligibility and conditions\n"
-        f"- Weekly budgets and spending limits\n"
-        f"\nIf asked about ANYTHING ELSE (weather, news, general knowledge, sports, entertainment, etc.), "
-        f"politely say: 'I specialize in payment management. Please ask about invoices, suppliers, budgets, or payment rules.'\n"
-        f"\nBe helpful and detailed when answering payment-related questions. Reply in {language}."
+        f"You are MunimAI, the payment assistant of {user_data['name']}, who owns Gupta General Stores. "
+        "You help only with supplier bills, purchase orders, suppliers, the weekly budget and the payment rules. "
+        "For any other topic, say that you can only help with these."
     )
     
-    # Check if question is about payment policy - add context if needed
-    policy_keywords = ["rule", "policy", "PAY-", "AUTO-"]
-    is_policy_question = any(keyword.lower() in message.lower() for keyword in policy_keywords)
-    
-    if is_policy_question and policy_rules:
-        try:
-            # Search for relevant rules
-            results = search_policy(message, policy_rules, top_k=3, use_fake=False)
-            
-            if results:
-                policy_context = "\n\n**Payment Policy Rules:**\n\n"
-                for rule_id, text, score in results:
-                    policy_context += f"### {rule_id}\n{text}\n\n"
-                
-                system_instruction += policy_context
-                system_instruction += (
-                    f"\nWhen answering, cite the specific rule IDs (e.g., 'According to PAY-004...') "
-                    f"if they are relevant to the question."
-                )
-        except Exception as e:
-            logger.error("Policy search failed: %s", e)
-    
-    # Use agent (includes guard + tool access)
-    import time
+    # The guard runs first. The assistant can only read: it has no function that pays or changes anything.
     from src.agent import answer
-    
     start_time = time.time()
-    
-    try:
-        result = answer(
-            message=message,
-            asker=user,  # Authenticated user
-            system_instruction=system_instruction,
-        )
-        
-        latency = round(time.time() - start_time, 2)
-        
-        # Extract which rules the AI actually cited in its response
-        import re
-        actually_cited = []
-        rule_pattern = r'\b(PAY-\d{3}|AUTO-\d{3})\b'
-        matches = re.findall(rule_pattern, result["reply"])
-        if matches:
-            actually_cited = sorted(set(matches))
-        
-        return jsonify({
-            "reply": result["reply"],
-            "tokens": result.get("tokens", 0),
-            "seconds": latency,
-            "cited_rules": actually_cited if actually_cited else None,
-            "ai_calls": result.get("ai_calls", 0),
-            "tool_calls": result.get("tool_calls", 0),
-        })
-    
-    except Exception as e:
-        latency = round(time.time() - start_time, 2)
-        
-        # Log the full error for debugging
-        logger.error(f"Chat error: {type(e).__name__}: {str(e)}", exc_info=True)
-        
-        # Return user-friendly error
-        error_msg = str(e) if any(word in str(e).lower() for word in ["unavailable", "service", "quota"]) else "AI service error. Please try again."
-        
-        return jsonify({
-            "reply": error_msg,
-            "tokens": 0,
-            "seconds": latency,
-        })
+    result = answer(message=message, asker=user, system_instruction=system_instruction)
+    return jsonify({
+        "reply": result["reply"],
+        "tokens": result["tokens"],
+        "seconds": round(time.time() - start_time, 2),
+        "cited_rules": result["cited_rules"] or None,
+        "ai_calls": result["ai_calls"],
+        "tool_calls": result["tool_calls"],
+    })
 
 
 @app.route("/api/chat-upload-invoice", methods=["POST"])
