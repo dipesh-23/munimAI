@@ -1203,7 +1203,7 @@ def test_the_engine_the_dashboard_and_the_exports_use_the_same_total(owner, gemi
 
     assert totals(owner) == (5400, 3000)
     page = page_text(owner, "/dashboard")
-    assert "Paid: ₹5400" in page and "Flagged: ₹3000" in page
+    assert "Paid: ₹5,400" in page and "Waiting: ₹3,000" in page
     for kind in ("excel", "pdf"):
         assert "Rs 5400.00" in export_text(owner, kind) and "Rs 3000.00" in export_text(owner, kind)
 

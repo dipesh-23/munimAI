@@ -779,7 +779,7 @@ def test_an_order_that_does_not_fit_is_not_called_matched(owner, gemini):
 
     listed = {i["invoice_id"]: i.get("order_matches") for i in owner.get("/api/invoices").get_json()["invoices"]}
     assert listed == {fits["invoice_id"]: True, differs["invoice_id"]: False}
-    assert "order_matches" in owner.get("/dashboard").get_data(as_text=True)
+    assert "Matched" not in owner.get("/dashboard").get_data(as_text=True)
 
 
 # ============================================================

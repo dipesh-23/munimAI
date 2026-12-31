@@ -1,0 +1,12 @@
+{% if bill.checks %}
+<ul class="checks">
+    {% for check in bill.checks %}
+    <li class="{{ 'ok' if check.passed else 'failed' }}">
+        <span class="mark" aria-label="{{ 'Passed' if check.passed else 'Failed' }}">{{ '✓' if check.passed else '✗' }}</span>
+        <div><strong>{{ check.title }}</strong> <span class="small">{{ check.rule }}</span><br>{{ check.sentence }}</div>
+    </li>
+    {% endfor %}
+</ul>
+{% else %}
+<p class="small">No checks were saved for this bill.</p>
+{% endif %}

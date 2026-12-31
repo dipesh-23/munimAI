@@ -1,0 +1,5 @@
+<div class="card result-head">
+    <strong>Bill #{{ bill.invoice_id }}</strong>
+    <a class="btn btn-secondary" href="/invoice/{{ bill.invoice_id }}">{{ 'Open to approve or reject' if bill.style == 'waiting' else 'Open this bill' }}</a>
+</div>
+{% include '_bill.html' %}

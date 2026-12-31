@@ -1,0 +1,12 @@
+{# The list inside the approve box #}
+<p><strong>{{ bill.supplier_name|shown }}</strong>, bill {{ bill.invoice_no|shown }}, {{ bill.amount|money }}</p>
+{% if bill.failed_checks %}
+<p style="margin-top: 0.75rem;">These checks did not pass:</p>
+<ul class="checks">
+    {% for check in bill.failed_checks %}
+    <li class="failed"><span class="mark">✗</span><div><strong>{{ check.title }}</strong> <span class="small">{{ check.rule }}</span><br>{{ check.sentence }}</div></li>
+    {% endfor %}
+</ul>
+{% elif bill.reason_sentence %}
+<p style="margin-top: 0.75rem;">{{ bill.reason_sentence }}</p>
+{% endif %}

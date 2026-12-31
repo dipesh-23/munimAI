@@ -197,264 +197,95 @@
 {% block content %}
 <div class="page-header">
     <h1 class="page-title">Suppliers</h1>
-    <div class="header-actions">
-        <button onclick="showAddModal()">
-            <i class="fas fa-plus"></i>
-            Add Supplier
-        </button>
-    </div>
+    <button onclick="openForm()"><i class="fas fa-plus"></i> Add Supplier</button>
 </div>
 
 <div class="card">
-    <div class="search-box">
-        <i class="fas fa-search search-icon"></i>
-        <input type="text" id="searchInput" placeholder="Search suppliers..." oninput="filterSuppliers()">
-    </div>
+    <input type="search" id="searchInput" placeholder="Search suppliers..." aria-label="Search suppliers" oninput="showSuppliers()">
 </div>
-
+<div id="saved" class="alert alert-success" hidden></div>
 <div id="suppliersContainer" class="suppliers-grid"></div>
 
-<!-- Add/Edit Modal -->
-<div id="supplierModal" class="modal-overlay" style="display: none;">
-    <div class="modal-content">
-        <div class="modal-header">
-            <h3 class="modal-title" id="modalTitle">Add Supplier</h3>
-            <button class="close-btn" onclick="closeModal()">×</button>
+<div id="supplierBox" class="overlay" hidden>
+    <form class="dialog" id="supplierForm">
+        <h3>Add Supplier</h3>
+        <label for="supplierName">Supplier name</label>
+        <input type="text" id="supplierName" required>
+        <label for="accountNo">Bank account number</label>
+        <input type="text" id="accountNo" required autocomplete="off">
+        <label for="ifsc">IFSC</label>
+        <input type="text" id="ifsc" required placeholder="TEST0001234" autocomplete="off">
+        <label for="upiId">UPI ID (optional)</label>
+        <input type="text" id="upiId" placeholder="name@bank" autocomplete="off">
+        <label for="password">Your password</label>
+        <input type="password" id="password" required autocomplete="current-password">
+        <div id="formError" class="alert alert-error" hidden></div>
+        <div class="dialog-buttons">
+            <button type="button" class="btn-secondary" onclick="closeForm()">Cancel</button>
+            <button type="submit">Save</button>
         </div>
-        <form id="supplierForm" onsubmit="saveSupplier(event)">
-            <div class="modal-body">
-                <input type="hidden" id="supplierId">
-                
-                <div class="form-group">
-                    <label for="supplierName">Supplier Name *</label>
-                    <input type="text" id="supplierName" required>
-                </div>
-                
-                <div class="form-group">
-                    <label for="accountNo">Bank Account Number *</label>
-                    <input type="text" id="accountNo" required>
-                </div>
-                
-                <div class="form-group">
-                    <label for="ifsc">IFSC Code *</label>
-                    <input type="text" id="ifsc" required>
-                </div>
-                
-                <div class="form-group">
-                    <label for="upiId">UPI ID</label>
-                    <input type="text" id="upiId" placeholder="Optional">
-                </div>
-                
-                <div class="form-group">
-                    <label for="status">Status</label>
-                    <select id="status">
-                        <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
-                    </select>
-                </div>
-                
-                <div class="form-group" id="passwordGroup" style="display: none;">
-                    <label for="password">Password (required for changes) *</label>
-                    <input type="password" id="password" placeholder="Enter your password">
-                </div>
-            </div>
-            
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                <button type="submit">Save</button>
-            </div>
-        </form>
-    </div>
+    </form>
 </div>
 
 <script>
 let suppliers = [];
+const at = id => document.getElementById(id);
+
+// Every value is written as text, so nothing in a name can become a part of the page.
+function add(parent, tag, className, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    if (text !== undefined) element.textContent = text;
+    parent.appendChild(element);
+    return element;
+}
 
 async function loadSuppliers() {
     try {
-        const res = await fetch('/api/suppliers');
-        const data = await res.json();
-        suppliers = data.suppliers || [];
-        renderSuppliers();
-    } catch (err) {
-        console.error('Failed to load suppliers:', err);
-    }
+        const reply = await fetch('/api/suppliers');
+        suppliers = (await reply.json()).suppliers || [];
+        showSuppliers();
+    } catch { at('suppliersContainer').textContent = 'The suppliers could not be loaded.'; }
 }
 
-function renderSuppliers() {
-    const container = document.getElementById('suppliersContainer');
-    
-    if (suppliers.length === 0) {
-        container.innerHTML = `
-            <div class="card">
-                <div class="empty-state">
-                    <div class="empty-state-icon">📦</div>
-                    <div>No suppliers found</div>
-                </div>
-            </div>
-        `;
-        return;
-    }
-    
-    container.innerHTML = suppliers.map(s => `
-        <div class="supplier-card" onclick="editSupplier('${s.supplier_id}')">
-            <div class="supplier-header">
-                <div>
-                    <div class="supplier-name">${s.name}</div>
-                    <div class="supplier-id">${s.supplier_id}</div>
-                </div>
-                <span class="badge ${s.status === 'active' ? 'badge-success' : 'badge-warning'}">
-                    ${s.status || 'active'}
-                </span>
-            </div>
-            <div class="supplier-details">
-                <div class="detail-row">
-                    <span class="detail-label">Account No</span>
-                    <span class="detail-value">${s.account_masked || 'N/A'}</span>
-                </div>
-                <div class="detail-row">
-                    <span class="detail-label">IFSC</span>
-                    <span class="detail-value">${s.ifsc || 'N/A'}</span>
-                </div>
-                <div class="detail-row">
-                    <span class="detail-label">UPI</span>
-                    <span class="detail-value">${s.upi_masked || 'N/A'}</span>
-                </div>
-            </div>
-        </div>
-    `).join('');
-}
-
-function filterSuppliers() {
-    const search = document.getElementById('searchInput').value.toLowerCase();
-    const filtered = suppliers.filter(s => 
-        s.name.toLowerCase().includes(search) || 
-        s.supplier_id.toLowerCase().includes(search)
-    );
-    
-    const container = document.getElementById('suppliersContainer');
-    container.innerHTML = filtered.map(s => `
-        <div class="supplier-card" onclick="editSupplier('${s.supplier_id}')">
-            <div class="supplier-header">
-                <div>
-                    <div class="supplier-name">${s.name}</div>
-                    <div class="supplier-id">${s.supplier_id}</div>
-                </div>
-                <span class="badge ${s.status === 'active' ? 'badge-success' : 'badge-warning'}">
-                    ${s.status || 'active'}
-                </span>
-            </div>
-            <div class="supplier-details">
-                <div class="detail-row">
-                    <span class="detail-label">Account No</span>
-                    <span class="detail-value">${s.account_masked || 'N/A'}</span>
-                </div>
-                <div class="detail-row">
-                    <span class="detail-label">IFSC</span>
-                    <span class="detail-value">${s.ifsc || 'N/A'}</span>
-                </div>
-                <div class="detail-row">
-                    <span class="detail-label">UPI</span>
-                    <span class="detail-value">${s.upi_masked || 'N/A'}</span>
-                </div>
-            </div>
-        </div>
-    `).join('');
-}
-
-function showAddModal() {
-    document.getElementById('modalTitle').textContent = 'Add Supplier';
-    document.getElementById('supplierForm').reset();
-    document.getElementById('supplierId').value = '';
-    document.getElementById('passwordGroup').style.display = 'none';
-    document.getElementById('supplierModal').style.display = 'flex';
-}
-
-async function editSupplier(id) {
-    const supplier = suppliers.find(s => s.supplier_id === id);
-    if (!supplier) return;
-    
-    // Ask for password to view full details
-    const password = prompt('Enter your password to edit supplier details:');
-    if (!password) return;
-    
-    try {
-        // Fetch full supplier details with password verification
-        const res = await fetch(`/api/suppliers/${id}/details`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password })
-        });
-        
-        const data = await res.json();
-        
-        if (!data.success) {
-            alert(data.error || 'Failed to fetch supplier details');
-            return;
+function showSuppliers() {
+    const search = at('searchInput').value.toLowerCase(), list = at('suppliersContainer');
+    const found = suppliers.filter(s => (s.name + ' ' + s.supplier_id).toLowerCase().includes(search));
+    list.textContent = found.length ? '' : 'No suppliers found.';
+    for (const supplier of found) {
+        const card = add(list, 'div', 'card');
+        const head = add(card, 'div', 'supplier-header');
+        const names = add(head, 'div', '');
+        add(names, 'div', 'supplier-name', supplier.name);
+        add(names, 'div', 'supplier-id', supplier.supplier_id);
+        add(head, 'span', supplier.status === 'active' ? 'badge badge-success' : 'badge badge-warning', supplier.status);
+        for (const [label, value] of [['Account', supplier.account_masked], ['IFSC', supplier.ifsc_masked], ['UPI ID', supplier.upi_masked]]) {
+            const row = add(card, 'div', 'detail-row');
+            add(row, 'span', 'detail-label', label);
+            add(row, 'span', 'detail-value', value || 'None');
         }
-        
-        const fullSupplier = data.supplier;
-        
-        // Now populate form with full (unmasked) details
-        document.getElementById('modalTitle').textContent = 'Edit Supplier';
-        document.getElementById('supplierId').value = fullSupplier.supplier_id;
-        document.getElementById('supplierName').value = fullSupplier.name;
-        document.getElementById('accountNo').value = fullSupplier.account_no;
-        document.getElementById('ifsc').value = fullSupplier.ifsc;
-        document.getElementById('upiId').value = fullSupplier.upi_id || '';
-        document.getElementById('status').value = fullSupplier.status || 'active';
-        document.getElementById('passwordGroup').style.display = 'block';
-        
-        // Pre-fill password field since user just entered it
-        document.getElementById('password').value = password;
-        
-        document.getElementById('supplierModal').style.display = 'flex';
-    } catch (err) {
-        console.error('Error fetching supplier details:', err);
-        alert('Failed to load supplier details. Please try again.');
     }
 }
 
-function closeModal() {
-    document.getElementById('supplierModal').style.display = 'none';
-}
+function says(text) { at('formError').textContent = text; at('formError').hidden = !text; }
+function openForm() { at('supplierForm').reset(); says(''); at('saved').hidden = true; at('supplierBox').hidden = false; at('supplierName').focus(); }
+function closeForm() { at('supplierForm').reset(); at('supplierBox').hidden = true; }
 
-async function saveSupplier(e) {
-    e.preventDefault();
-    
-    const id = document.getElementById('supplierId').value;
-    const data = {
-        supplier_id: id || undefined,
-        name: document.getElementById('supplierName').value,
-        account_no: document.getElementById('accountNo').value,
-        ifsc: document.getElementById('ifsc').value,
-        upi_id: document.getElementById('upiId').value || null,
-        status: document.getElementById('status').value,
-        password: document.getElementById('password').value || undefined
-    };
-    
+at('supplierForm').addEventListener('submit', async event => {
+    event.preventDefault();
     try {
-        const res = await fetch(id ? `/api/suppliers/${id}` : '/api/suppliers', {
-            method: id ? 'PUT' : 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data)
+        const reply = await fetch('/api/suppliers', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: at('supplierName').value, account_no: at('accountNo').value, ifsc: at('ifsc').value,
+                                   upi_id: at('upiId').value, password: at('password').value })
         });
-        
-        const result = await res.json();
-        
-        if (res.ok) {
-            closeModal();
-            loadSuppliers();
-            alert('Supplier saved successfully!');
-        } else {
-            alert('Error: ' + (result.error || 'Failed to save'));
-        }
-    } catch (err) {
-        alert('Network error. Please try again.');
-    }
-}
-
-// Load on page load
+        const data = await reply.json();
+        if (!reply.ok) return says(data.error || 'The supplier could not be saved.');
+        closeForm();
+        at('saved').textContent = `Saved as ${data.supplier_id}.`; at('saved').hidden = false;
+        loadSuppliers();
+    } catch { says('The app could not be reached. Please try again.'); }
+});
 loadSuppliers();
 </script>
 {% endblock %}

@@ -1,10 +1,12 @@
 """MunimAI Flask application."""
 
 from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response, send_from_directory
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 import logging
+import math
+import re
 
 # Configure logging
 logging.basicConfig(
@@ -17,8 +19,9 @@ from src.audit import entries as audit_entries, record
 from src.db import get_connection, init_db, load_all_data
 from src.auth import login, get_session_user, delete_session, verify_password, get_user, hash_password
 from src.dashboard import rupees, shown
-from src.masking import mask_account, mask_upi
-from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, sentence_for, week_total
+from src.explain import bill_counts, bill_view, latest_bills, money
+from src.masking import mask_account, mask_ifsc, mask_text, mask_upi
+from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, week_total
 
 # Import RAG functions
 from src.rag import get_policy, search as search_policy, found_rule_ids
@@ -26,10 +29,11 @@ from src.rag import get_policy, search as search_policy, found_rule_ids
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
 
-# For templates: {{ value|shown }} and {{ amount|rupees }} write "Not read" for a missing value
-app.jinja_env.filters.update(shown=shown, rupees=rupees)
+# For templates: {{ value|shown }}, {{ amount|rupees }} and {{ amount|money }} write "Not read" for a missing value
+app.jinja_env.filters.update(shown=shown, rupees=rupees, money=money)
 
 SHOP_SETTINGS_MISSING = "Shop settings are missing. Restart the app to load them from data/shop.csv."
+BILLS_ON_A_PAGE = 500
 UNKNOWN_SUPPLIER = "This supplier is not in your supplier list. Add the supplier first."
 
 # Initialize database on startup. An upgrade that cannot be done safely stops the app here.
@@ -104,6 +108,24 @@ def supplier_on_file(conn, supplier_id):
     """The supplier number if it is in the supplier list, otherwise None."""
     row = conn.execute("SELECT supplier_id FROM suppliers WHERE supplier_id = ?", (supplier_id,)).fetchone()
     return row["supplier_id"] if row else None
+
+
+def posted():
+    """The JSON object that was sent, or an empty one."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def text_of(data, name):
+    """One sent value as text without spaces around it. Anything that is not text counts as empty."""
+    value = data.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def next_number(conn, table, column, prefix):
+    """The next free number, such as SUP009 after SUP008."""
+    used = [re.fullmatch(prefix + r"(\d+)", row[0]) for row in conn.execute(f"SELECT {column} FROM {table}")]
+    return f"{prefix}{max([int(number.group(1)) for number in used if number], default=0) + 1:03d}"
 
 
 # ============================================================
@@ -332,7 +354,7 @@ def api_get_suppliers():
             "supplier_id": row["supplier_id"],
             "name": row["name"],
             "account_masked": mask_account(row["account_no"]),
-            "ifsc": row["ifsc"],  # IFSC is public routing code, not sensitive
+            "ifsc_masked": mask_ifsc(row["ifsc"]),
             "upi_masked": mask_upi(row["upi_id"]) if row["upi_id"] else "",
             "status": row["status"],
         })
@@ -390,6 +412,19 @@ def api_get_supplier_details(supplier_id):
     })
 
 
+def supplier_problem(name, account_no, ifsc, upi_id):
+    """What is wrong with these supplier details, or None."""
+    if not name:
+        return "Enter the supplier's name."
+    if not re.fullmatch(r"[A-Z0-9]{6,20}", account_no):
+        return "The account number must have 6 to 20 letters or digits, without spaces."
+    if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+        return "The IFSC must have 4 letters, a zero, and 6 letters or digits, such as TEST0001234."
+    if upi_id and not re.fullmatch(r"[\w.\-]+@[A-Za-z]+", upi_id):
+        return "The UPI ID must look like name@bank."
+    return None
+
+
 @app.route("/api/suppliers", methods=["POST"])
 def api_edit_supplier():
     """
@@ -400,22 +435,29 @@ def api_edit_supplier():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    supplier_id = data.get("supplier_id", "").strip()
-    name = data.get("name", "").strip()
-    account_no = data.get("account_no", "").strip()
-    ifsc = data.get("ifsc", "").strip()
-    upi_id = data.get("upi_id", "").strip()
-    password = data.get("password", "")
+    data = posted()
+    supplier_id, name = text_of(data, "supplier_id"), text_of(data, "name")
+    account_no, ifsc = text_of(data, "account_no").upper(), text_of(data, "ifsc").upper()
+    upi_id, password = text_of(data, "upi_id"), data.get("password")
 
-    if not password:
+    if not password or not isinstance(password, str):
         return jsonify({"error": "Password required to change supplier details"}), 400
+    problem = supplier_problem(name, account_no, ifsc, upi_id)
+    if problem:
+        return jsonify({"error": problem}), 400
 
     conn = get_connection()
     cursor = conn.cursor()
     try:
         if not password_is_right(conn, user, password, supplier_id=supplier_on_file(conn, supplier_id)):
             return jsonify({"error": "Incorrect password"}), 401
+
+        # Two suppliers with one name could not be told apart on a bill
+        same_name = conn.execute("SELECT supplier_id FROM suppliers WHERE LOWER(TRIM(name)) = ? AND supplier_id != ?",
+                                 (name.lower(), supplier_id)).fetchone()
+        if same_name:
+            return jsonify({"error": f"{same_name['supplier_id']} already has this name."}), 400
+        supplier_id = supplier_id or next_number(conn, "suppliers", "supplier_id", "SUP")
 
         # Check if editing or adding
         cursor.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,))
@@ -454,7 +496,7 @@ def api_edit_supplier():
     finally:
         conn.close()
 
-    return jsonify({"success": True})
+    return jsonify({"success": True, "supplier_id": supplier_id})
 
 
 @app.route("/api/suppliers/audit", methods=["GET"])
@@ -610,6 +652,33 @@ def api_get_orders():
     return jsonify({"success": True, "orders": orders})
 
 
+def read_order(data):
+    """The sent order details as (values, None), or (None, what is wrong with them)."""
+    supplier_id, item = text_of(data, "supplier_id"), text_of(data, "item")
+    if not supplier_id:
+        return None, "Choose a supplier."
+    if not item:
+        return None, "Enter the item."
+    try:
+        qty, unit_price = float(data.get("qty")), float(data.get("unit_price"))
+    except (TypeError, ValueError):
+        return None, "The quantity and the price must be numbers."
+    if not (math.isfinite(qty) and qty > 0 and qty == int(qty)):
+        return None, "The quantity must be a whole number above zero."
+    if not (math.isfinite(unit_price) and unit_price > 0 and math.isfinite(qty * unit_price)):
+        return None, "The price must be above zero."
+    total = round(qty * unit_price, 2)
+    if total <= 0:
+        return None, "The order total must be above zero."
+    try:
+        order_date, due_date = date.fromisoformat(text_of(data, "order_date")), date.fromisoformat(text_of(data, "due_date"))
+    except ValueError:
+        return None, "Enter both dates."
+    if order_date > due_date:
+        return None, "Order date cannot be after due date"
+    return (supplier_id, item, int(qty), unit_price, total, order_date.isoformat(), due_date.isoformat()), None
+
+
 @app.route("/api/orders", methods=["POST"])
 def api_add_order():
     """Add a new purchase order."""
@@ -617,44 +686,17 @@ def api_add_order():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    order_id = data.get("order_id", "").strip()
-    supplier_id = data.get("supplier_id", "").strip()
-    item = data.get("item", "").strip()
-    qty = data.get("qty")
-    unit_price = data.get("unit_price")
-    order_date = data.get("order_date", "").strip()
-    due_date = data.get("due_date", "").strip()
-
-    if not all([order_id, supplier_id, item, qty, unit_price, order_date, due_date]):
-        return jsonify({"error": "All fields required"}), 400
-
-    try:
-        qty = int(qty)
-        unit_price = float(unit_price)
-        
-        if qty <= 0:
-            return jsonify({"error": "Quantity must be greater than 0"}), 400
-        if unit_price <= 0:
-            return jsonify({"error": "Unit price must be greater than 0"}), 400
-        
-        total = qty * unit_price
-    except ValueError:
-        return jsonify({"error": "Invalid quantity or price"}), 400
-
-    # Validate dates
-    try:
-        order_dt = datetime.fromisoformat(order_date)
-        due_dt = datetime.fromisoformat(due_date)
-        
-        if order_dt > due_dt:
-            return jsonify({"error": "Order date cannot be after due date"}), 400
-    except ValueError:
-        return jsonify({"error": "Invalid date format"}), 400
+    data = posted()
+    values, problem = read_order(data)
+    if problem:
+        return jsonify({"error": problem}), 400
+    supplier_id, item, qty, unit_price, total, order_date, due_date = values
+    order_id = text_of(data, "order_id")
 
     conn = get_connection()
     cursor = conn.cursor()
     try:
+        order_id = order_id or next_number(conn, "orders", "order_id", "PO-")
         # Check if order_id already exists
         cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
         if cursor.fetchone():
@@ -684,39 +726,10 @@ def api_edit_order(order_id):
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    supplier_id = data.get("supplier_id", "").strip()
-    item = data.get("item", "").strip()
-    qty = data.get("qty")
-    unit_price = data.get("unit_price")
-    order_date = data.get("order_date", "").strip()
-    due_date = data.get("due_date", "").strip()
-
-    if not all([supplier_id, item, qty, unit_price, order_date, due_date]):
-        return jsonify({"error": "All fields required"}), 400
-
-    try:
-        qty = int(qty)
-        unit_price = float(unit_price)
-        
-        if qty <= 0:
-            return jsonify({"error": "Quantity must be greater than 0"}), 400
-        if unit_price <= 0:
-            return jsonify({"error": "Unit price must be greater than 0"}), 400
-        
-        total = qty * unit_price
-    except ValueError:
-        return jsonify({"error": "Invalid quantity or price"}), 400
-
-    # Validate dates
-    try:
-        order_dt = datetime.fromisoformat(order_date)
-        due_dt = datetime.fromisoformat(due_date)
-        
-        if order_dt > due_dt:
-            return jsonify({"error": "Order date cannot be after due date"}), 400
-    except ValueError:
-        return jsonify({"error": "Invalid date format"}), 400
+    values, problem = read_order(posted())
+    if problem:
+        return jsonify({"error": problem}), 400
+    supplier_id, item, qty, unit_price, total, order_date, due_date = values
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -1070,12 +1083,13 @@ def api_chat_upload_invoice():
         response = {
             "success": True,
             "invoice_id": invoice_id,
-            "data": {field: value for field, value in invoice_data.items() if field != "notes"},
+            "data": {**{field: invoice_data.get(field) for field in ("invoice_date", "amount", "language", "confidence")},
+                     **{field: mask_text(invoice_data.get(field)) for field in ("supplier_name", "invoice_no")}},
             "matched_order_id": decision_result["matched_order_id"],
             "decision": decision_result["decision"],
             "decided_by": decision_result["decided_by"],
             "reason": decision_result["reason"],
-            "matched_supplier": matching_suppliers[0] if matching_suppliers else None,
+            "matched_supplier": {field: matching_suppliers[0][field] for field in ("supplier_id", "name")} if matching_suppliers else None,
             "problem": result["problem"],
             "message": "Invoice processed successfully"
         }
@@ -1100,6 +1114,8 @@ def api_chat_upload_invoice():
         elif explanation != decision_result["reason"]:
             response["problem"] = response["message"] = explanation
         
+        # The same view of the bill as on every page
+        response["bill"] = saved_bill(invoice_id)
         return jsonify(response)
         
     except Exception as e:
@@ -1113,98 +1129,78 @@ def api_chat_upload_invoice():
 
 
 # ============================================================
-# Routes: Approval Links (Module 5)
-# ============================================================
-
-# ============================================================
 # Routes: Invoice Upload (Phase 1)
 # ============================================================
 
 @app.route("/invoices")
 def invoices_page():
-    """Display invoices list."""
+    """All bills, newest first, with a tab for each status."""
     user = get_current_user()
     if not user:
         return redirect(url_for("login_page"))
     
-    from src.invoices_list import (
-        get_all_invoices,
-        get_pending_invoices,
-        get_held_invoices_from_upload,
-        get_paid_invoices,
-        get_blocked_invoices_from_upload,
-        get_flagged_invoices,
-        get_invoice_stats
-    )
-    
-    # Get all invoice lists
-    invoices = get_all_invoices(limit=100)
-    pending = get_pending_invoices()
-    held = get_held_invoices_from_upload()
-    paid = get_paid_invoices()
-    blocked = get_blocked_invoices_from_upload()
-    flagged = get_flagged_invoices()
-    stats = get_invoice_stats()
-    
-    # Three reasons in plain words. sentence_for() needs the whole record.
     conn = get_connection()
     try:
-        for invoice in held + flagged:
-            row = conn.execute("SELECT * FROM invoices WHERE invoice_id = ?", (invoice["invoice_id"],)).fetchone()
-            invoice["reason"] = sentence_for(dict(row))
+        bills, counts = latest_bills(conn, BILLS_ON_A_PAGE), bill_counts(conn)
     finally:
         conn.close()
     
-    return render_template("invoices.html",
-                         invoices=invoices,
-                         pending=pending,
-                         held=held,
-                         paid=paid,
-                         blocked=blocked,
-                         flagged=flagged,
-                         stats=stats)
+    tabs = [("all", "All"), ("paid", "Paid"), ("waiting", "Waiting"), ("blocked", "Blocked"), ("rejected", "Rejected")]
+    return render_template("invoices.html", bills=bills, counts=counts, tabs=tabs)
+
+
+def saved_bill(invoice_id):
+    """What may be shown for one bill, or None if there is no such bill."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM invoices WHERE invoice_id = ?", (invoice_id,)).fetchone()
+        return bill_view(conn, dict(row)) if row else None
+    finally:
+        conn.close()
+
+
+def bill_page(template, invoice_id):
+    """One bill on a page, or on a part of a page."""
+    if not get_current_user():
+        return redirect(url_for("login_page"))
+    bill = saved_bill(invoice_id)
+    return render_template(template, bill=bill) if bill else ("Invoice not found", 404)
+
+
+@app.route("/upload-invoice")
+def upload_invoice_page():
+    """Pick a file. The page then shows what was read, the seven checks and the decision."""
+    if not get_current_user():
+        return redirect(url_for("login_page"))
+    return render_template("upload_invoice.html")
 
 
 @app.route("/invoice/<int:invoice_id>")
 def invoice_detail_page(invoice_id):
-    """Display invoice detail page."""
-    user = get_current_user()
-    if not user:
-        return redirect(url_for("login_page"))
-    
-    # Get invoice details
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        cursor.execute("""
-            SELECT *
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return "Invoice not found", 404
-        
-        invoice = dict(row)
-        invoice["order_matches"] = order_matches(invoice["checks"])
-        invoice["reason"] = sentence_for(invoice)
-        return render_template("invoice_detail.html", invoice=invoice)
-        
-    finally:
-        conn.close()
+    """One bill with its checks, its order and the buttons for the owner."""
+    return bill_page("invoice_detail.html", invoice_id)
+
+
+@app.route("/invoice/<int:invoice_id>/result")
+def invoice_result_part(invoice_id):
+    """The same bill without the frame of the page, for the upload page."""
+    return bill_page("_result.html", invoice_id)
+
+
+@app.route("/invoice/<int:invoice_id>/failed-checks")
+def invoice_failed_checks_part(invoice_id):
+    """The failed checks of a bill, for the approve box."""
+    return bill_page("_failed_checks.html", invoice_id)
 
 
 @app.route("/invoice-result")
 def invoice_result_page():
-    """Display invoice processing result."""
+    """The old address of the upload page, which now shows the result too."""
     user = get_current_user()
     if not user:
         return redirect(url_for("login_page"))
     
-    return render_template("invoice_result.html")
+    return render_template("upload_invoice.html")
 
 
 # ============================================================
@@ -1217,50 +1213,21 @@ def dashboard():
     if not user:
         return redirect(url_for("login_page"))
     
-    from datetime import datetime
     from zoneinfo import ZoneInfo
-    from src.dashboard import (
-        weekly_summary,
-        get_held_invoices,
-        get_blocked_invoices,
-        get_recent_payments,
-        log_line
-    )
+    from src.dashboard import weekly_summary
     
-    # Get current time in IST
-    ist = ZoneInfo("Asia/Kolkata")
-    today = datetime.now(ist)
-    
-    # Get data for dashboard
-    held_invoices = get_held_invoices()
-    blocked_invoices = get_blocked_invoices()
-    
-    # Get recent activity (last 10 decisions)
-    recent_activity = get_recent_payments(limit=10)
-    
-    # Get shop config
+    today = datetime.now(ZoneInfo("Asia/Kolkata"))
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM shop LIMIT 1")
-    config_row = cursor.fetchone()
-    week = week_total(conn, today)  # the same total as the engine uses
-    conn.close()
+    try:
+        config = conn.execute("SELECT * FROM shop LIMIT 1").fetchone()
+        week = week_total(conn, today)  # the same total as the engine uses
+        bills, counts = latest_bills(conn, 8), bill_counts(conn)
+    finally:
+        conn.close()
     
-    config = dict(config_row) if config_row else {}
-    
-    # Calculate weekly summary
-    summary = weekly_summary(week["payments"], week["held"], config, today)
-    
-    # Get recent payments for log
-    recent = get_recent_payments(limit=20)
-    log_lines = [log_line(r) for r in recent]
-    
-    return render_template("dashboard.html",
-                         summary=summary,
-                         held=held_invoices,
-                         blocked=blocked_invoices,
-                         log_lines=log_lines,
-                         recent_activity=recent_activity)
+    # Every number on this page comes from the database
+    summary = weekly_summary(week["payments"], week["held"], dict(config) if config else {}, today)
+    return render_template("dashboard.html", summary=summary, bills=bills, counts=counts)
 
 
 @app.route("/api/dashboard/export")

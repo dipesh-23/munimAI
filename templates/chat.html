@@ -446,15 +446,12 @@ function addMessage(text, isUser) {
     const content = document.createElement('div');
     content.className = 'message-content';
     
-    // Format text with markdown-like syntax
-    let formatted = text
-        .replace(/\*\*([^\*]+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>')
-        .replace(/^[\-\•]\s+(.+)$/gm, '<li>$1</li>')
-        .replace(/(<li>.*?<\/li>\n?)+/gs, '<ul>$&</ul>')
-        .replace(/^\d+\.\s+(.+)$/gm, '<li>$1</li>');
-    
-    content.innerHTML = formatted;
+    // Text stays text. Only **bold** is shown as bold.
+    text.split(/\*\*([^*]+)\*\*/).forEach((part, i) => {
+        const piece = document.createElement(i % 2 ? 'strong' : 'span');
+        piece.textContent = part;
+        content.appendChild(piece);
+    });
     contentWrapper.appendChild(content);
     
     msgDiv.appendChild(avatar);
@@ -490,80 +487,32 @@ function showLoading() {
 }
 
 function addInvoiceResult(data) {
-    const msgDiv = document.createElement('div');
-    msgDiv.className = 'message ai-message';
-    
-    const avatar = document.createElement('div');
-    avatar.className = 'message-avatar';
-    avatar.textContent = 'AI';
-    
-    const contentWrapper = document.createElement('div');
-    
-    // Generate response text
-    const decision = (data.decision || 'pending').toLowerCase();
-    let responseText = '';
-    
-    if (decision === 'autopaid') {
-        responseText = 'Invoice approved and paid automatically!';
-    } else if (decision === 'waiting_for_review' || decision === 'flagged') {
-        responseText = 'Invoice needs review. Check the Flagged tab.';
-    } else {
-        responseText = data.message;
-    }
-    
-    // A fixed sentence from the server that says what could not be read
-    if (data.problem) {
-        responseText = data.message;
-    }
-    
-    if (data.reason) {
-        responseText += `\n\n**Reason:** ${data.reason}`;
-    }
-    
-    const textContent = document.createElement('div');
-    textContent.className = 'message-content';
-    textContent.innerHTML = responseText.replace(/\*\*([^\*]+?)\*\*/g, '<strong>$1</strong>');
-    contentWrapper.appendChild(textContent);
-    
-    // Invoice card
+    const bill = data.bill;
+    const message = addMessage(data.problem ? data.message : `Bill #${bill.invoice_id}: **${bill.decision_label}**`, false);
     const card = document.createElement('div');
     card.className = 'invoice-result';
     
-    const badge = decision === 'autopaid' ? 'badge-success' : 
-                  decision === 'flagged' || decision === 'waiting_for_review' ? 'badge-warning' : 
-                  'badge-info';
-    
-    card.innerHTML = `
-        <div class="invoice-header">
-            <span class="invoice-id">#${data.invoice_id}</span>
-            <span class="badge ${badge}">${decision.toUpperCase().replace('_', ' ')}</span>
-        </div>
-        <div class="invoice-grid">
-            <div class="invoice-field">
-                <label>Supplier</label>
-                <value>${data.data.supplier_name || 'Not read'}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Amount</label>
-                <value>${data.data.amount ? '₹' + parseFloat(data.data.amount).toFixed(2) : 'Not read'}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Invoice No</label>
-                <value>${data.data.invoice_no || 'Not read'}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Date</label>
-                <value>${data.data.invoice_date || 'Not read'}</value>
-            </div>
-        </div>
-    `;
-    
-    contentWrapper.appendChild(card);
-    
-    msgDiv.appendChild(avatar);
-    msgDiv.appendChild(contentWrapper);
-    
-    messagesArea.appendChild(msgDiv);
+    const lines = [
+        ['Decision', bill.decision_label],
+        ['Supplier', bill.supplier_name || 'Not read'],
+        ['Amount', bill.amount === null ? 'Not read' : '₹' + bill.amount.toLocaleString('en-IN')],
+        ['Bill number', bill.invoice_no || 'Not read'],
+        ['Date', bill.invoice_date || 'Not read'],
+    ];
+    if (bill.reason_sentence) lines.push(['Why', bill.reason_sentence]);
+    if (bill.transaction_id) lines.push(['Test payment', bill.transaction_id]);
+    for (const [name, value] of lines) {
+        const line = document.createElement('div');
+        const label = document.createElement('strong');
+        label.textContent = name + ': ';
+        line.append(label, value);
+        card.appendChild(line);
+    }
+    const link = document.createElement('a');
+    link.href = `/invoice/${bill.invoice_id}`;
+    link.textContent = 'See all seven checks';
+    card.appendChild(link);
+    message.lastElementChild.appendChild(card);
     messagesArea.scrollTop = messagesArea.scrollHeight;
 }
 

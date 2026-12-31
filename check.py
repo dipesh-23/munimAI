@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -65,14 +66,30 @@ def find_forbidden_hostname(files: list[Path]) -> list[Path]:
 
 
 def run_offline_tests() -> tuple[bool, str]:
-    """Run pytest without live tests. Return whether it passed, and its last line."""
+    """Run every test without live tests, in parts at the same time. Return whether all passed, and the totals."""
     env = {name: value for name, value in os.environ.items() if name != "RUN_LIVE"}
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--tb=no"],
-        cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    lines = [line.strip("= ") for line in result.stdout.splitlines() if line.strip()]
-    return result.returncode == 0, lines[-1] if lines else "pytest printed nothing"
+    pytest = [sys.executable, "-m", "pytest", "-q", "--tb=no", "-p", "no:cacheprovider"]
+    options = dict(cwd=ROOT, env=env, text=True, encoding="utf-8", errors="replace")
+
+    listed = subprocess.run([*pytest, "--collect-only"], capture_output=True, **options)
+    tests = [line.strip() for line in listed.stdout.splitlines() if "::" in line]
+    if listed.returncode != 0 or not tests:
+        return False, "the tests could not be collected"
+
+    parts = max(1, min(8, (os.cpu_count() or 2) - 2))
+    with tempfile.TemporaryDirectory() as folder:
+        running = []
+        for number in range(parts):
+            names_file = Path(folder) / f"part{number}.txt"
+            names_file.write_text("\n".join(tests[number::parts]), encoding="utf-8")
+            running.append(subprocess.Popen([*pytest, f"@{names_file}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options))
+        outputs = [part.communicate()[0] for part in running]
+
+    totals = {word: sum(int(n) for output in outputs for n in re.findall(rf"(\d+) {word}", output.strip().splitlines()[-1]))
+              for word in ("passed", "failed", "error", "skipped")}
+    summary = ", ".join(f"{count} {word}" for word, count in totals.items() if count or word in ("passed", "failed"))
+    complete = totals["passed"] + totals["skipped"] == len(tests)
+    return complete and all(part.returncode == 0 for part in running), summary
 
 
 def report(passed: bool, name: str, note: str = "") -> bool:
