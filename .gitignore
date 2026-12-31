@@ -27,6 +27,9 @@ htmlcov/
 uploads/
 !uploads/.gitkeep
 
+# The demo's own database, gateway file and uploads
+/demo/
+
 # IDE
 .vscode/
 .idea/

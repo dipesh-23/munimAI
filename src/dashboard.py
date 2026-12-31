@@ -439,6 +439,10 @@ def get_this_week_payments(today: datetime, conn=None) -> list[dict]:
     
     week_start, week_end = week_bounds(today)
     
+    # Leave out payments that are days away from this week, to be faster. The exact
+    # comparison is below, in India time. A time in an unusual form is always read.
+    days_around = [(moment + timedelta(days=days)).strftime("%Y-%m-%d") for moment, days in [(week_start, -2), (week_end, 2)]]
+    
     own_conn = get_connection() if conn is None else None
     try:
         rows = (conn or own_conn).execute("""
@@ -455,7 +459,9 @@ def get_this_week_payments(today: datetime, conn=None) -> list[dict]:
             LEFT JOIN invoices i ON i.invoice_id = p.invoice_id
             LEFT JOIN suppliers s ON s.supplier_id = p.supplier_id
             WHERE p.status = 'paid'
-        """).fetchall()
+              AND (p.paid_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                   OR substr(p.paid_at, 1, 10) BETWEEN ? AND ?)
+        """, days_around).fetchall()
     finally:
         if own_conn:
             own_conn.close()

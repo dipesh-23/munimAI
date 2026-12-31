@@ -87,8 +87,10 @@ def _change_bill(conn: sqlite3.Connection, invoice_id: int, **values: Any) -> No
     conn.execute(f"UPDATE invoices SET {columns} WHERE invoice_id = ?", (*values.values(), invoice_id))
 
 
-def _earlier_payments(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    return [dict(row) for row in conn.execute("SELECT * FROM payments WHERE status = 'paid' ORDER BY paid_at DESC")]
+def _earlier_payments(conn: sqlite3.Connection, supplier_id: Optional[str]) -> List[Dict[str, Any]]:
+    """The payments to one supplier. The engine compares a bill with no others."""
+    return [dict(row) for row in conn.execute(
+        "SELECT * FROM payments WHERE status = 'paid' AND supplier_id = ? ORDER BY paid_at DESC", (supplier_id,))]
 
 
 def _amount_text(amount: float) -> str:
@@ -134,10 +136,11 @@ def reason_not_to_approve(conn: sqlite3.Connection, bill: Dict[str, Any]) -> Opt
         return sentence_for(bill)
 
     order_id = bill["matched_order_id"]
-    if order_id in order_matcher.closed_order_ids(conn, except_invoice_id=bill["invoice_id"]):
+    if order_id in order_matcher.closed_order_ids(conn, except_invoice_id=bill["invoice_id"], order_id=order_id):
         return f"Another accepted invoice has already billed {order_id}, so this bill cannot be approved."
 
-    same = check_duplicate(bill, _earlier_payments(conn), order_matcher.earlier_bills(conn, bill["invoice_id"]))
+    same = check_duplicate(bill, _earlier_payments(conn, bill["supplier_id"]),
+                           order_matcher.earlier_bills(conn, bill["invoice_id"], bill["supplier_id"]))
     if same["reason"] == "duplicate":
         return f"{same['detail']} So this bill cannot be approved."
 
@@ -225,17 +228,19 @@ def finish_old_business(conn: sqlite3.Connection) -> List[int]:
         The record numbers of the bills that were finished
     """
     finished = []
-    bills = conn.execute("SELECT * FROM invoices WHERE decision IS NULL OR decision IN (?, ?) ORDER BY invoice_id", WAITING)
-    for bill in map(dict, bills.fetchall()):
+    rows = conn.execute("SELECT * FROM invoices WHERE decision IS NULL OR decision IN (?, ?) ORDER BY invoice_id", WAITING)
+    bills = [dict(row) for row in rows.fetchall()]
+    known = gateway.known_keys([_key_of(bill) for bill in bills])
+    for bill in bills:
         key = _key_of(bill)
-        receipt = gateway.find(key) if key and bill["amount"] is not None else None
+        receipt = gateway.find(key) if key in known and bill["amount"] is not None else None
         if not receipt or conn.execute("SELECT 1 FROM payments WHERE payment_key = ?", (key,)).fetchone():
             continue
 
         # After an older database was restored, the bill or its order may be accepted already.
         # Then change nothing: the normal checks block this one, or refuse its approval.
-        others = order_matcher.earlier_bills(conn, bill["invoice_id"])
-        if check_duplicate(bill, _earlier_payments(conn), others)["reason"] == "duplicate":
+        others = order_matcher.earlier_bills(conn, bill["invoice_id"], bill["supplier_id"])
+        if check_duplicate(bill, _earlier_payments(conn, bill["supplier_id"]), others)["reason"] == "duplicate":
             continue
 
         if round(receipt["amount"] * 100) != round(bill["amount"] * 100):
@@ -274,7 +279,8 @@ def _hold_undecided(conn: sqlite3.Connection, invoice_id: int) -> None:
     if not bill or bill["decision"] is not None:
         return
     order = order_matcher.choose_order(bill["supplier_id"], bill["amount"], bill["invoice_date"], conn)
-    same = check_duplicate(bill, _earlier_payments(conn), order_matcher.earlier_bills(conn, invoice_id))
+    same = check_duplicate(bill, _earlier_payments(conn, bill["supplier_id"]),
+                           order_matcher.earlier_bills(conn, invoice_id, bill["supplier_id"]))
     if same["reason"] == "duplicate":
         _save_decision(conn, bill, {"decision": BLOCKED, "decided_by": "PAY-002", "reason": "duplicate", "checks": None},
                        None, same["earlier_invoice_id"])
@@ -329,11 +335,11 @@ def _decide(conn: sqlite3.Connection, bill: Dict[str, Any]) -> None:
         invoice=bill,
         supplier=dict(supplier) if supplier else None,
         order=order,
-        earlier_payments=_earlier_payments(conn),
+        earlier_payments=_earlier_payments(conn, supplier_id),
         week_spent=week_total(conn, today, except_invoice_id=invoice_id)["total"],
         config=dict(shop) if shop else None,
         today=today.date().isoformat(),
-        earlier_bills=order_matcher.earlier_bills(conn, invoice_id),
+        earlier_bills=order_matcher.earlier_bills(conn, invoice_id, supplier_id),
     )
     earlier = next((check.get("earlier_invoice_id") for check in decision["checks"] if check["rule"] == "PAY-002"), None)
     decision["checks"] = json.dumps(decision["checks"], ensure_ascii=False)

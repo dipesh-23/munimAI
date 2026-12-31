@@ -22,9 +22,15 @@ logger = logging.getLogger(__name__)
 UNREACHABLE = "The AI reader could not be reached."
 BAD_FILE = "The file could not be opened."
 BAD_ANSWER = "The AI reader's answer could not be used."
+NO_SAVED_READING = "There is no saved AI reading for this file. Start the demo without --saved-readings to read it."
 
 # The same results as code words, for the audit trail. Anything else is "incomplete".
-_READING_CODES = {None: "complete", UNREACHABLE: "reader_unreachable", BAD_FILE: "bad_file", BAD_ANSWER: "bad_answer"}
+_READING_CODES = {None: "complete", UNREACHABLE: "reader_unreachable", BAD_FILE: "bad_file", BAD_ANSWER: "bad_answer",
+                  NO_SAVED_READING: "no_saved_reading"}
+
+class NoSavedReading(RuntimeError):
+    """The demo runs on saved readings, and this file has none."""
+
 
 # The fields that every bill needs, with their names in plain words
 NEEDED = {
@@ -353,6 +359,8 @@ def _read_file(image_path: str, attempts: int) -> Tuple[Optional[dict], Optional
         tokens = answer["total_tokens"]
     except UnusableAnswer:  # must come first: it is a kind of RuntimeError
         return None, BAD_ANSWER, tokens
+    except NoSavedReading:
+        return None, NO_SAVED_READING, tokens
     except RuntimeError:
         return None, UNREACHABLE, tokens
     except Exception as e:

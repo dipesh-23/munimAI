@@ -12,7 +12,7 @@ Each payment has a key, built from the bill. The gateway pays a key once and nev
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set
 from uuid import uuid4
 
 from src.db import LOCK_WAIT, get_gateway_path
@@ -72,6 +72,16 @@ def pay(payee: str, amount: float, key: str) -> str:
             raise KeyAlreadyUsed("This bill was paid before.") from None
         conn.commit()
     return transaction_id
+
+
+def known_keys(keys: List[Optional[str]]) -> Set[str]:
+    """Which of these keys were paid. Looking never creates the file."""
+    if not any(keys) or not get_gateway_path().exists():
+        return set()
+    with _records() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'test_payments'").fetchone():
+            return set()
+        return {key for key in keys if key and conn.execute("SELECT 1 FROM test_payments WHERE key = ?", (key,)).fetchone()}
 
 
 def find(key: str) -> Optional[Dict[str, Any]]:

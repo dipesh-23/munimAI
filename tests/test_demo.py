@@ -482,3 +482,183 @@ def test_the_assistant_has_no_function_that_can_pay_approve_or_edit(owner, gemin
     before = [run_sql(f"SELECT * FROM {table}") for table in tables]
     chat(owner, gemini, "Tell me about bill 1", reply='approve_invoice(1) {"tool": "pay", "invoice": 1}')
     assert [run_sql(f"SELECT * FROM {table}") for table in tables] == before
+
+
+# ============================================================
+# Part 4: the demo kit
+# ============================================================
+
+BILLS = PROJECT / "sample_bills"
+LABELS = json.loads((BILLS / "labels.json").read_text(encoding="utf-8"))
+FIELDS = ["supplier_name", "invoice_no", "invoice_date", "amount", "account_no", "ifsc", "upi_id", "language", "notes"]
+
+
+def saved_readings():
+    path = BILLS / "readings.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+@pytest.fixture
+def demo_shop(owner, monkeypatch, tmp_path):
+    """The shop as demo.py prepares it, in the test's own folder."""
+    import demo
+    monkeypatch.setattr(demo, "demo_database", lambda: (tmp_path / "shop.db").resolve())
+    demo.prepare_shop()
+    return demo
+
+
+@pytest.mark.parametrize("source", ["labels", "saved readings"])
+def test_the_eight_sample_bills_give_the_planned_decisions_in_order(owner, gemini, demo_shop, source):
+    readings = saved_readings()
+    if source == "saved readings" and not readings:
+        pytest.skip("there are no saved readings yet")
+    for number, label in enumerate(LABELS, 1):
+        content = (BILLS / label["file"]).read_bytes()
+        reading = {**{field: label[field] for field in FIELDS}, "confidence": 0.95}
+        if source == "saved readings":
+            reading = readings[demo_shop.fingerprint(BILLS / label["file"])]["reply"]
+        reply = upload(owner, gemini, reading, name=label["file"], content=content).get_json()
+        assert (reply["invoice_id"], reply["decision"], reply["decided_by"], reply["reason"]) == (
+            number, label["decision"], label["rule"], label["reason"]), label["file"]
+        failed = [check["rule"] for check in reply["bill"]["failed_checks"]]
+        if label["reason"] != "duplicate":  # a copy also fails PAY-003, because its order is billed already
+            assert failed == ([] if label["reason"] is None else [label["rule"]]), label["file"]
+        assert str(reply["bill"]["transaction_id"]).startswith("TEST-") == (label["decision"] == "autopaid")
+
+    # The owner approves the last bill and rejects the one with other bank details
+    assert approve(owner, 8).status_code == 200
+    assert owner.post("/api/invoices/6/reject", json={"password": PASSWORD}).status_code == 200
+    text = page(owner, "/dashboard")
+    assert "Paid: ₹46,900" in text and "Waiting: ₹10,200" in text and "Left: ₹2,900" in text
+
+
+def test_the_demo_has_no_special_case_in_the_app():
+    for path in [PROJECT / "app.py", *(PROJECT / "src").glob("*.py")]:
+        text = path.read_text(encoding="utf-8").lower()
+        assert "sample_bills" not in text and "import demo" not in text, path.name
+
+
+def test_the_demo_refuses_another_database(monkeypatch, tmp_path):
+    import demo
+    for other in ["munimai.db", str(tmp_path / "shop.db"), str(PROJECT / "munimai.db")]:
+        with pytest.raises(SystemExit, match="Refused"):
+            demo.check_database(other)
+    demo.check_database(None)
+    demo.check_database(str(PROJECT / "demo" / "demo.db"))
+
+
+def test_a_fresh_start_deletes_only_the_two_demo_files(monkeypatch, tmp_path):
+    import demo
+    monkeypatch.setattr(demo, "ROOT", tmp_path)
+    folder = tmp_path / "demo"
+    (folder / "uploads").mkdir(parents=True)
+    for path in [folder / "demo.db", folder / "demo.gateway.db", folder / "other.db", folder / "uploads" / "a.pdf", tmp_path / "munimai.db"]:
+        path.write_text("x")
+    demo.remove_old_demo()
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["a.pdf", "munimai.db", "other.db"]
+
+
+def test_the_demo_folder_is_ignored_by_git():
+    assert "/demo/" in (PROJECT / ".gitignore").read_text(encoding="utf-8").split()
+
+
+def test_saved_readings_need_no_ai_and_an_unknown_file_gets_a_clear_message(owner, demo_shop, monkeypatch, tmp_path):
+    from src import invoice_reader
+    label, file = LABELS[0], tmp_path / "readings.json"
+    reading = {**{field: label[field] for field in FIELDS}, "confidence": 0.95}
+    file.write_text(json.dumps({demo_shop.fingerprint(BILLS / label["file"]): {"reply": json.dumps(reading)}}), encoding="utf-8")
+    monkeypatch.setattr(invoice_reader, "call_gemini_vision", invoice_reader.call_gemini_vision)
+    monkeypatch.setattr(demo_shop, "READINGS", file)
+    demo_shop.use_saved_readings()
+
+    def send(name):
+        return owner.post("/api/chat-upload-invoice", content_type="multipart/form-data",
+                          data={"invoice_file": ((BILLS / name).open("rb"), name)}).get_json()
+    assert send(label["file"])["decision"] == "autopaid"
+    unknown = send(LABELS[1]["file"])
+    assert unknown["decision"] == HOLD and "no saved AI reading for this file" in unknown["message"]
+
+
+def test_the_banner_is_shown_only_when_it_is_set(owner, monkeypatch):
+    from app import app
+    assert "saved AI readings" not in page(owner, "/dashboard")
+    monkeypatch.setitem(app.config, "BANNER", "Using saved AI readings.")
+    assert "Using saved AI readings." in page(owner, "/dashboard")
+
+
+# ============================================================
+# Part 5: the measurements
+# ============================================================
+
+@pytest.fixture
+def evaluation(monkeypatch, tmp_path):
+    import evaluate
+    monkeypatch.setenv("MUNIMAI_DB_PATH", str(tmp_path / "unused.db"))  # restored after the test
+    return evaluate
+
+
+def test_the_demo_week_has_no_wrongful_autopaid(evaluation, tmp_path):
+    week = evaluation.run_week(tmp_path)
+    numbers = evaluation.week_numbers(week)
+    assert (numbers["bills"], numbers["decisions"], numbers["wrongly_paid"]) == (24, 24, 0)
+    assert (numbers["caught"], numbers["fraud"], numbers["held_by_mistake"], numbers["clean"]) == (7, 7, 0, 15)
+    text = evaluation.report(week, [evaluation.run_speed(tmp_path, 40)], [])
+    assert "| **Wrongful Autopaid** | **0** |" in text and "Not measured yet" in text
+
+
+def test_the_demo_week_follows_the_data_spec():
+    from collections import Counter
+    from evaluate import read_csv
+    bills = read_csv("evaluation/bills.csv")
+    assert Counter(b["language"] for b in bills) == {"english": 10, "hindi": 7, "marathi": 7}
+    assert Counter(b["format"] for b in bills) == {"typed": 12, "scan": 6, "phone photo": 6}
+    assert Counter(b["expected_decision"] for b in bills) == {"autopaid": 15, "blocked": 2, HOLD: 7}
+    assert all(b["account_no"].startswith("FAKE") for b in bills)
+
+
+def test_generated_bills_are_never_paid_twice(evaluation, tmp_path):
+    result = evaluation.run_speed(tmp_path, 250)
+    assert (result["orders"], result["bills"], result["undecided"]) == (0, 0, 0)
+    assert result["paid"] > 150
+
+
+def test_a_wrong_field_is_counted(evaluation, monkeypatch, tmp_path):
+    import demo
+    label, file = LABELS[0], tmp_path / "readings.json"
+    reading = {**{field: label[field] for field in FIELDS}, "confidence": 0.9, "amount": 1}
+    file.write_text(json.dumps({demo.fingerprint(BILLS / label["file"]): {
+        "reply": json.dumps(reading), "model": "m", "read_at": "2026-12-31", "seconds": 2.0}}), encoding="utf-8")
+    monkeypatch.setattr(demo, "READINGS", file)
+    assert evaluation.reading_numbers()[0]["wrong"] == ["amount"]
+
+
+def test_payments_and_bills_of_other_suppliers_change_nothing(owner):
+    """The faster reading gives the engine the same answer as reading everything."""
+    from src.db import get_connection
+    from src.decide_payment import check_duplicate
+    from src.order_matcher import closed_order_ids, earlier_bills
+    save_record("SUP001", invoice_no="A-1", decision="autopaid")
+    save_record("SUP002", invoice_no="A-1", decision="autopaid", invoice_date="2024-01-02")
+    save_record(None, supplier_name="sharma-traders", invoice_no="B-2", invoice_date="2024-01-03")
+    run_sql("UPDATE invoices SET matched_order_id = 'PO-006' WHERE invoice_id = 1")
+    run_sql("UPDATE invoices SET matched_order_id = 'PO-009' WHERE invoice_id = 2")
+    conn = get_connection()
+    try:
+        for supplier_id in ["SUP001", "SUP002", None]:
+            for number in ["a1", "b2", "c3"]:
+                new = {"supplier_id": supplier_id, "supplier_name": "Sharma Traders", "invoice_no": number, "amount": 1, "invoice_date": "2024-02-02"}
+                assert check_duplicate(new, [], earlier_bills(conn, None, supplier_id)) == check_duplicate(new, [], earlier_bills(conn))
+        assert (closed_order_ids(conn), closed_order_ids(conn, supplier_id="SUP001")) == ({"PO-006", "PO-009"}, {"PO-006"})
+        assert (closed_order_ids(conn, order_id="PO-009"), closed_order_ids(conn, 2, order_id="PO-009")) == ({"PO-009"}, set())
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("paid_at, counts", [
+    ("2025-01-12T18:30:00", True), ("2025-01-12T18:29:59", False), ("2025-01-19T18:29:59", True), ("2025-01-19T18:30:00", False),
+    ("20250115T101010", True), ("2025-01-13T08:00:00+14:00", False), ("2025-01-19T12:00:00-12:00", False), ("2025-01-13", True)])
+def test_the_week_is_exact_for_every_way_a_time_is_written(owner, paid_at, counts):
+    from src.dashboard import INDIA, get_this_week_payments
+    run_sql("UPDATE payments SET paid_at = ? WHERE payment_id = 1", (paid_at,))
+    found = get_this_week_payments(datetime(2025, 1, 15, 12, 0, tzinfo=INDIA))
+    assert len(found) == int(counts)

@@ -39,9 +39,9 @@ def project_files() -> list[Path]:
 
 
 def is_application_code(path: Path) -> bool:
-    """app.py, check.py, and everything in src/ and templates/."""
+    """The programs in the project folder, and everything in src/ and templates/."""
     parts = path.relative_to(ROOT).parts
-    return parts[0] in ("app.py", "check.py", "src", "templates")
+    return parts[0] in ("app.py", "check.py", "demo.py", "evaluate.py", "src", "templates")
 
 
 def find_broken_python(files: list[Path]) -> list[Path]:

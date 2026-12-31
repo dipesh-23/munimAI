@@ -18,19 +18,25 @@ from src.decide_payment import check_order_match, read_settings
 logger = logging.getLogger(__name__)
 
 
-def closed_order_ids(conn: sqlite3.Connection, except_invoice_id: Optional[int] = None) -> Set[str]:
+def closed_order_ids(conn: sqlite3.Connection, except_invoice_id: Optional[int] = None,
+                     supplier_id: Optional[str] = None, order_id: Optional[str] = None) -> Set[str]:
     """
     The orders that an accepted invoice has already billed.
     
     An invoice is accepted when it was Autopaid or the owner approved it. Both are
     saved as 'autopaid'. This is worked out from the invoices each time, so there
     is no second record that could disagree with them.
+    
+    With a supplier_id or an order_id, only that supplier's orders or that one order are
+    looked at. That is faster, and the result for these orders is the same.
     """
     rows = conn.execute("""
         SELECT DISTINCT matched_order_id
         FROM invoices
         WHERE decision = 'autopaid' AND matched_order_id IS NOT NULL AND invoice_id IS NOT ?
-    """, (except_invoice_id,)).fetchall()
+          AND (? IS NULL OR matched_order_id IN (SELECT order_id FROM orders WHERE supplier_id = ?))
+          AND (? IS NULL OR matched_order_id = ?)
+    """, (except_invoice_id, supplier_id, supplier_id, order_id, order_id)).fetchall()
     return {row[0] for row in rows}
 
 
@@ -73,7 +79,7 @@ def choose_order(
     try:
         rows = conn.execute("SELECT * FROM orders WHERE supplier_id = ?", (supplier_id,)).fetchall()
         shop = conn.execute("SELECT * FROM shop LIMIT 1").fetchone()
-        closed = closed_order_ids(conn)
+        closed = closed_order_ids(conn, supplier_id=supplier_id)
     finally:
         if own_conn:
             own_conn.close()
@@ -103,13 +109,17 @@ def choose_order(
     return chosen
 
 
-def earlier_bills(conn: sqlite3.Connection, except_invoice_id: Optional[int] = None) -> List[Dict]:
+def earlier_bills(conn: sqlite3.Connection, except_invoice_id: Optional[int] = None,
+                  supplier_id: Optional[str] = None) -> List[Dict]:
     """
     The bills on file that a new bill must be compared with, the oldest first.
     
     Each has a status: "accepted", "waiting" or "rejected". A record with no number,
     no date or no amount could not be read properly. It counts only if it was
     accepted all the same, so that a clearer copy of it can be uploaded.
+    
+    With a supplier_id, only the bills of this supplier are read, and those whose supplier
+    is unknown: they are compared by name. A bill of another known supplier never counts.
     """
     rows = conn.execute("""
         SELECT invoice_id, supplier_id, supplier_name, invoice_no, invoice_date, amount, decision
@@ -118,7 +128,8 @@ def earlier_bills(conn: sqlite3.Connection, except_invoice_id: Optional[int] = N
           AND (decision = 'autopaid'
                OR (decision IN ('waiting_for_review', 'flagged', 'rejected')
                    AND COALESCE(invoice_no, '') <> '' AND COALESCE(invoice_date, '') <> '' AND amount IS NOT NULL))
+          AND (? IS NULL OR supplier_id = ? OR COALESCE(supplier_id, '') = '')
         ORDER BY invoice_id
-    """, (except_invoice_id,)).fetchall()
+    """, (except_invoice_id, supplier_id or None, supplier_id)).fetchall()
     status = {"autopaid": "accepted", "rejected": "rejected"}
     return [{**dict(row), "status": status.get(row["decision"], "waiting")} for row in rows]

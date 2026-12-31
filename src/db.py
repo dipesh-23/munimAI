@@ -112,6 +112,10 @@ def _create_rules(conn: sqlite3.Connection) -> None:
         CREATE UNIQUE INDEX IF NOT EXISTS one_payment_per_key ON payments (payment_key) WHERE payment_key IS NOT NULL
     """)
 
+    # These change no result. They only find the rows of one supplier, or of one status, faster.
+    for table, column in [("payments", "supplier_id"), ("invoices", "supplier_id"), ("invoices", "decision"), ("orders", "supplier_id")]:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_by_{column} ON {table} ({column})")
+
     # INSERT OR REPLACE removes the old row without a DELETE, so it needs a rule of its own.
     for name, when in {
         "audit_log_no_update": "BEFORE UPDATE ON audit_log",
