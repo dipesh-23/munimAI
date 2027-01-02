@@ -14,8 +14,5 @@
       "src": "/(.*)",
       "dest": "app.py"
     }
-  ],
-  "env": {
-    "GOOGLE_API_KEY": "@google_api_key"
-  }
+  ]
 }
