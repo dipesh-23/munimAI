@@ -21,8 +21,18 @@ def get_db_path() -> Path:
 
     MUNIMAI_DB_PATH, if set, points the app at another file. The tests use it
     so that they never touch the real munimai.db.
+    
+    In Vercel/serverless environments, use /tmp directory since the filesystem
+    is read-only elsewhere.
     """
-    return Path(os.getenv("MUNIMAI_DB_PATH") or "munimai.db")
+    db_name = os.getenv("MUNIMAI_DB_PATH") or "munimai.db"
+    
+    # Detect Vercel or serverless environment
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        # Use /tmp directory which is writable in serverless
+        return Path("/tmp") / db_name
+    
+    return Path(db_name)
 
 
 def get_gateway_path() -> Path:

@@ -37,6 +37,11 @@ BILLS_ON_A_PAGE = 500
 UNKNOWN_SUPPLIER = "This supplier is not in your supplier list. Add the supplier first."
 
 # Initialize database on startup. An upgrade that cannot be done safely stops the app here.
+# In serverless environments (Vercel), the database is stored in /tmp and is ephemeral.
+# For production, use a persistent database like PostgreSQL, MySQL, or a managed service.
+if os.getenv("VERCEL"):
+    logger.warning("Running in Vercel serverless mode - database will be ephemeral and reset between invocations")
+
 init_db()
 load_all_data()
 
