@@ -90,7 +90,7 @@ Work in these stages. **After each stage: stop, show a short report with the rea
 <whole_pack_checks>
 Report the real output of each:
 - No string `localhost` anywhere in the pack.
-- Key scan finds nothing: `grep -rlE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_" .`
+- Key scan finds nothing: `grep -rlE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_" .`
 - Every starter: `uv sync` works; the new tests fail with the recorded count; the earlier tests pass.
 - Reference solution: all tests pass at every tag; `MODEL_MODE=replay uv run pytest evals` reports the agreed case count with accuracy, compliance, fraud-caught-vs-baseline, cost and latency lines.
 - No wrongful `pay` in the evals (a critical failure if any).
@@ -489,7 +489,7 @@ The five section names are fixed: the workflow tells Kiro to check each stage ag
 - [ ] **Must** `uv run check.py`: every line PASS.
 
 ## Finish
-- [ ] **Must** The key check on staged files, printing file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"` finds nothing.
+- [ ] **Must** The key check on staged files, printing file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"` finds nothing.
 - [ ] **Must** `guide-docs/audit.md` starts with the full module prompt, quoted exactly, and has an entry with the student's exact words for every message they sent.
 - [ ] **Must** Every timestamp in `audit.md` came from running `date -u` at the time.
 
@@ -581,7 +581,7 @@ The three phases are **Discover** (requirements, user stories, execution plan), 
 3. **Check every stage against the module's checklist** (`checklists/module-N.md`, the section with the stage's name). Fix anything that fails before you stop. **Put the list in your stop message itself, every time:** each item, PASS or FAIL, and the quoted line or output that proves it, one check per item. A summary such as "all items PASS" is not enough; the student reviews the quotes.
 4. **Quote only real output.** Never write a test result from memory or expectation. If you no longer have the output, run the command again.
 5. **Don't call anything done until it has run.** Run the module's tests and `uv run check.py`, and test through the chat page's route (`POST /api/chat`), not only through `ask.py`.
-6. **Keys stay in `.env`.** Never open, print or search `.env`. To check for keys, search only the staged files and print file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"`.
+6. **Keys stay in `.env`.** Never open, print or search `.env`. To check for keys, search only the staged files and print file names only: `git diff --cached --name-only | xargs grep -lsE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_"`.
 7. **Use `127.0.0.1`, never `localhost`,** in code, documents and messages.
 8. **Follow the module's prompt exactly,** including library versions. If you believe a pinned version is wrong, check the package index; don't trust memory.
 9. **Write in plain, complete English.** No jargon without a short explanation; the student is learning.

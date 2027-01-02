@@ -20,12 +20,12 @@ def test_split_rules():
     policy_text = Path("handbook/payment-policy.md").read_text()
     rules = split_into_rules(policy_text)
     
-    # Should find exactly 5 rules
-    assert len(rules) == 5
+    # Should find all 7 rules
+    assert len(rules) == 7
     
     # Check rule IDs
     rule_ids = [r[0] for r in rules]
-    assert rule_ids == ["PAY-001", "PAY-002", "PAY-003", "PAY-004", "AUTO-001"]
+    assert rule_ids == ["PAY-001", "PAY-002", "PAY-003", "PAY-004", "PAY-006", "AUTO-001", "FAIL_SAFE"]
     
     # Check headings
     headings = [r[1] for r in rules]
@@ -147,7 +147,7 @@ def test_no_hallucination():
     assert "PAY-099" not in ids
     
     # Only return rules that actually exist
-    valid_ids = ["PAY-001", "PAY-002", "PAY-003", "PAY-004", "AUTO-001"]
+    valid_ids = ["PAY-001", "PAY-002", "PAY-003", "PAY-004", "PAY-006", "AUTO-001", "FAIL_SAFE"]
     assert all(rule_id in valid_ids for rule_id in ids)
 
 
@@ -207,6 +207,6 @@ def test_top_k():
     results = search("budget", rules_with_embeddings, top_k=2, use_fake=True)
     assert len(results) == 2
     
-    # Request more than available (should return 5)
+    # Request more than available (should return 7)
     results = search("budget", rules_with_embeddings, top_k=10, use_fake=True)
-    assert len(results) == 5
+    assert len(results) == 7

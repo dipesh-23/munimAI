@@ -82,7 +82,7 @@ Work in these stages. **After each stage: stop, show a short report with the rea
 <whole_pack_checks>
 Report the real output of each:
 - No string `localhost` anywhere in the pack.
-- Key scan finds nothing: `grep -rlE "AIza[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_" .`
+- Key scan finds nothing: `grep -rlE "AIza[0-9A-Za-z_-]{30}|AQ\.[0-9A-Za-z_-]{30}|lsv2_[a-z]{2}_" .`
 - Every starter: `uv sync` works; the new tests fail with the recorded count; the earlier tests pass.
 - Reference solution: all tests pass at every tag; `MODEL_MODE=replay uv run pytest evals` reports the agreed case count with accuracy, compliance, fraud-caught-vs-baseline, cost and latency lines.
 - No wrongful `pay` in the evals (a critical failure if any).

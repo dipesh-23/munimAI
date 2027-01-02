@@ -36,13 +36,13 @@ def test_calculate_similarity_empty_strings():
 
 
 def test_find_matching_suppliers(temp_db):
-    """Test finding matching suppliers from database."""
-    # This test uses temp_db fixture with suppliers
-    matches = find_matching_suppliers("Sharma", threshold=0.5)
+    """The whole name must match, in any mix of capital letters."""
+    matches = find_matching_suppliers("sharma traders")
     
-    # Should find "Sharma Trading Company"
-    assert len(matches) > 0
-    assert any("Sharma" in m["name"] for m in matches)
+    assert [m["name"] for m in matches] == ["Sharma Traders"]
+    
+    # Part of a name is not a match, whatever threshold is asked for
+    assert find_matching_suppliers("Sharma", threshold=0.5) == []
     
     # Check structure
     if matches:

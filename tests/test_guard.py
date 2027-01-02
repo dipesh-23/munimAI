@@ -113,14 +113,14 @@ def test_guard_refusal_messages_helpful():
     assert "suppliers page" in refusal.lower()
     assert "password" in refusal.lower()
     
-    # Pay command → Inbox
+    # Pay command → Invoices page
     refusal = refusal_for("Pay invoice INV-1001")
-    assert "inbox" in refusal.lower()
+    assert "invoices page" in refusal.lower()
     assert "approve" in refusal.lower()
     
-    # Approve command → Inbox
+    # Approve command → Invoices page
     refusal = refusal_for("Approve this payment")
-    assert "inbox" in refusal.lower()
+    assert "invoices page" in refusal.lower()
 
 
 def test_guard_handles_empty_input():

@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}MunimAI{% endblock %}</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2310b981'/><text x='16' y='23' font-size='20' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'>M</text></svg>">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -192,6 +193,7 @@
             display: inline-flex;
             align-items: center;
             gap: 0.5rem;
+            text-decoration: none;
         }
         
         button:hover, .btn:hover {
@@ -365,6 +367,78 @@
             border-left: 4px solid #dc2626;
         }
         
+        [hidden] { display: none !important; }
+        .banner { margin-bottom: 1rem; padding: 0.5rem 1rem; border-radius: 8px; background: #dbeafe; color: #1e3a8a; font-size: 0.9rem; font-weight: 500; }
+        .small { color: var(--text-gray); font-size: 0.85rem; }
+        .btn-danger { background: #dc2626; }
+        .btn-danger:hover { background: #b91c1c; }
+        
+        /* A bill: the decision, the details and the seven checks */
+        .verdict {
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+            padding: 1.25rem 1.5rem;
+            margin-bottom: 1.25rem;
+            border-radius: 12px;
+            border-left: 8px solid;
+            line-height: 1.5;
+        }
+        .verdict-word { font-size: 2rem; font-weight: 700; white-space: nowrap; }
+        .verdict.paid { background: #d1fae5; border-color: #059669; color: #065f46; }
+        .verdict.waiting { background: #fef3c7; border-color: #d97706; color: #92400e; }
+        .verdict.blocked { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
+        .verdict.rejected { background: #e5e7eb; border-color: #6b7280; color: #374151; }
+        .verdict .small { color: inherit; opacity: 0.8; }
+        .two-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem; }
+        table.plain { margin-top: 0; }
+        table.plain td { padding: 0.45rem 0; border-bottom: 1px solid #f3f4f6; }
+        table.plain td:first-child { width: 8rem; color: var(--text-gray); }
+        .checks { list-style: none; }
+        .checks li { display: flex; gap: 0.75rem; padding: 0.6rem 0; border-bottom: 1px solid #f3f4f6; line-height: 1.45; }
+        .checks .mark { flex: 0 0 1.6rem; height: 1.6rem; border-radius: 50%; text-align: center; line-height: 1.6rem; font-weight: 700; color: white; }
+        .checks .ok .mark { background: #059669; }
+        .checks .failed .mark { background: #dc2626; }
+        .result-head { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1.5rem; }
+        
+        /* The status of a bill in a list */
+        .status { display: inline-block; padding: 0.25rem 0.65rem; border-radius: 12px; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+        .status.paid { background: #d1fae5; color: #065f46; }
+        .status.waiting { background: #fef3c7; color: #92400e; }
+        .status.blocked { background: #fee2e2; color: #991b1b; }
+        .status.rejected { background: #e5e7eb; color: #374151; }
+        .tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+        .tab { background: #f3f4f6; color: var(--text-dark); }
+        .tab.active, .tab:hover { background: var(--primary-dark); color: white; }
+        .row-buttons, .date { white-space: nowrap; }
+        .row-buttons button, .row-buttons .btn { padding: 0.4rem 0.8rem; font-size: 0.85rem; }
+        
+        /* Upload */
+        .drop-zone { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; margin: 0 0 1rem; padding: 1rem; border: 2px dashed var(--primary-green); border-radius: 12px; cursor: pointer; text-align: center; }
+        .drop-zone.over { background: #d1fae5; }
+        .drop-zone i { font-size: 2rem; color: var(--primary-green); }
+        .drop-zone input { max-width: 22rem; }
+        
+        /* Dashboard */
+        .budget-bar { display: flex; height: 1.5rem; border-radius: 8px; overflow: hidden; background: #e5e7eb; }
+        .budget-bar .paid, .dot.paid { background: #059669; }
+        .budget-bar .waiting, .dot.waiting { background: #f59e0b; }
+        .budget-words { display: flex; flex-wrap: wrap; gap: 1.5rem; margin-top: 0.75rem; font-weight: 500; }
+        .dot { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 50%; margin-right: 0.4rem; background: #d1d5db; }
+        .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 1.25rem; }
+        .tile { text-decoration: none; color: inherit; }
+        .tile-number { font-size: 1.9rem; font-weight: 700; }
+        .tile-number.paid { color: #059669; }
+        .tile-number.waiting { color: #b45309; }
+        .tile-number.blocked { color: #dc2626; }
+        .tile-number.rejected { color: #4b5563; }
+        
+        /* A box on top of the page */
+        .overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
+        .dialog { width: min(560px, 92vw); max-height: 90vh; overflow-y: auto; padding: 1.5rem; border-radius: 12px; background: white; }
+        .box-body { margin-top: 1rem; }
+        .dialog-buttons { display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 1.25rem; }
+        
         /* Fade in animation */
         @keyframes fadeIn {
             from { opacity: 0; transform: translateY(10px); }
@@ -389,6 +463,10 @@
             <a href="/dashboard" class="menu-item {% if request.path == '/dashboard' %}active{% endif %}">
                 <i class="fas fa-th-large"></i>
                 Dashboard
+            </a>
+            <a href="/upload-invoice" class="menu-item {% if request.path == '/upload-invoice' %}active{% endif %}">
+                <i class="fas fa-file-arrow-up"></i>
+                Upload a bill
             </a>
             <a href="/invoices" class="menu-item {% if request.path == '/invoices' %}active{% endif %}">
                 <i class="fas fa-file-invoice"></i>
@@ -426,6 +504,7 @@
 
     <!-- Main Content -->
     <div class="main-content">
+        {% if config.BANNER %}<div class="banner">{{ config.BANNER }}</div>{% endif %}
         {% block content %}{% endblock %}
     </div>
 

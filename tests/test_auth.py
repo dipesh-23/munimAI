@@ -23,11 +23,11 @@ def test_password_hashing():
     assert hash1 != hash2
     
     # Both verify correctly
-    assert verify_password(hash1, password)
-    assert verify_password(hash2, password)
+    assert verify_password(password, hash1)
+    assert verify_password(password, hash2)
     
     # Wrong password fails
-    assert not verify_password(hash1, "wrong_password")
+    assert not verify_password("wrong_password", hash1)
 
 
 def test_login_success(temp_db):

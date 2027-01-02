@@ -32,6 +32,7 @@ def make_supplier(**overrides):
         "account_no": "1234567890",
         "ifsc": "HDFC0001234",
         "upi_id": "test@paytm",
+        "status": "active",
     }
     supplier.update(overrides)
     return supplier
@@ -41,7 +42,9 @@ def make_config(**overrides):
     """Create test config with defaults."""
     config = {
         "weekly_budget": 10000.0,
-        "auto_pay_limit": 5000.0,
+        "autopay_limit": 5000.0,
+        "tolerance_pct": 0.01,
+        "tolerance_abs": 50.0,
         "confidence_threshold": 0.8,
     }
     config.update(overrides)
@@ -61,13 +64,13 @@ def test_normalize_string():
 def test_calculate_tolerance():
     """Test tolerance calculation."""
     # Small amount: ₹50 wins
-    assert calculate_tolerance(1000.0) == 50.0  # 1% = 10, but 50 is greater
+    assert calculate_tolerance(1000.0, 0.01, 50.0) == 50.0  # 1% = 10, but 50 is greater
     
     # Large amount: 1% wins
-    assert calculate_tolerance(10000.0) == 100.0  # 1% = 100 > 50
+    assert calculate_tolerance(10000.0, 0.01, 50.0) == 100.0  # 1% = 100 > 50
     
     # Boundary: exactly where they meet
-    assert calculate_tolerance(5000.0) == 50.0  # 1% = 50 = 50
+    assert calculate_tolerance(5000.0, 0.01, 50.0) == 50.0  # 1% = 50 = 50
 
 
 # PAY-002: Duplicate detection tests
@@ -85,7 +88,7 @@ def test_duplicate_same_invoice_number():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "block"
+    assert result["decision"] == "blocked"
     assert result["decided_by"] == "PAY-002"
     assert result["reason"] == "duplicate"
 
@@ -104,7 +107,7 @@ def test_duplicate_normalized_invoice_number():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "block"
+    assert result["decision"] == "blocked"
     assert result["reason"] == "duplicate"
 
 
@@ -122,7 +125,7 @@ def test_duplicate_amount_and_date():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "block"
+    assert result["decision"] == "blocked"
     assert result["reason"] == "duplicate"
 
 
@@ -140,7 +143,7 @@ def test_not_duplicate_different_supplier():
         today="2024-12-15"
     )
     
-    assert result["decision"] != "block"
+    assert result["decision"] != "blocked"
 
 
 # PAY-006: Bank details tests
@@ -158,7 +161,7 @@ def test_bank_changed_account():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-006"
     assert result["reason"] == "bank_changed"
 
@@ -177,7 +180,7 @@ def test_bank_changed_ifsc():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-006"
     assert result["reason"] == "bank_changed"
 
@@ -196,7 +199,7 @@ def test_bank_changed_upi():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-006"
     assert result["reason"] == "bank_changed"
 
@@ -216,7 +219,7 @@ def test_no_order():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-003"
     assert result["reason"] == "no_order"
 
@@ -275,7 +278,7 @@ def test_amount_one_paisa_over_tolerance():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-003"
     assert result["reason"] == "amount_mismatch"
 
@@ -331,7 +334,7 @@ def test_budget_one_paisa_over():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "PAY-004"
     assert result["reason"] == "over_budget"
 
@@ -347,11 +350,11 @@ def test_auto_pay_over_limit():
             {"supplier_id": "SUP-001", "invoice_no": "INV-099", "amount": 500.0, "invoice_date": "2024-12-01"}
         ],
         week_spent=0.0,
-        config=make_config(auto_pay_limit=5000.0),
+        config=make_config(autopay_limit=5000.0),
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "AUTO-001"
     assert result["reason"] == "over_limit"
 
@@ -366,11 +369,11 @@ def test_auto_pay_exactly_at_limit():
             {"supplier_id": "SUP-001", "invoice_no": "INV-099", "amount": 500.0, "invoice_date": "2024-12-01"}
         ],
         week_spent=0.0,
-        config=make_config(auto_pay_limit=5000.0),
+        config=make_config(autopay_limit=5000.0),
         today="2024-12-15"
     )
     
-    assert result["decision"] == "pay"
+    assert result["decision"] == "autopaid"
 
 
 def test_auto_pay_new_supplier():
@@ -387,7 +390,7 @@ def test_auto_pay_new_supplier():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "AUTO-001"
     assert result["reason"] == "new_supplier"
 
@@ -406,7 +409,7 @@ def test_auto_pay_low_confidence():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "AUTO-001"
     assert result["reason"] == "low_confidence"
 
@@ -426,10 +429,10 @@ def test_clean_invoice_pays():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "pay"
+    assert result["decision"] == "autopaid"
     assert result["decided_by"] == "AUTO-001"
     assert result["reason"] is None
-    assert len(result["checks"]) == 5  # All 5 rules checked
+    assert len(result["checks"]) == 7  # The fail-safe and all 6 rules
 
 
 # Fail-safe tests
@@ -445,7 +448,7 @@ def test_fail_safe_missing_field():
         today="2024-12-15"
     )
     
-    assert result["decision"] == "hold"
+    assert result["decision"] == "waiting_for_review"
     assert result["decided_by"] == "FAIL_SAFE"
     assert result["reason"] == "missing_data"
 

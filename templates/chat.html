@@ -7,6 +7,8 @@
     /* Chat full height layout with sidebar */
     .main-content {
         padding: 0 !important;
+        display: flex;
+        flex-direction: column;
         height: 100vh;
         overflow: hidden;
         background: white !important;
@@ -15,7 +17,8 @@
     .chat-container {
         display: flex;
         flex-direction: column;
-        height: 100vh;
+        flex: 1;
+        min-height: 0;
         width: 100%;
         background: white;
     }
@@ -100,6 +103,9 @@
         color: #374151;
     }
     
+    .message-content { white-space: pre-wrap; }
+    .banner { margin: 0.25rem 1rem 0; }
+    .cited { margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-gray); }
     .message-content strong {
         font-weight: 600;
     }
@@ -362,9 +368,7 @@
         <div class="message ai-message">
             <div class="message-avatar">AI</div>
             <div>
-                <div class="message-content">
-                    Hey! I'm MunimAI. Upload an invoice or ask me anything about your business finances.
-                </div>
+                <div class="message-content">Ask me about your bills, this week's budget or the payment rules, in English, Hindi or Marathi. You can also upload a bill here. I can only read: approving a bill is always up to you.</div>
             </div>
         </div>
     </div>
@@ -446,15 +450,12 @@ function addMessage(text, isUser) {
     const content = document.createElement('div');
     content.className = 'message-content';
     
-    // Format text with markdown-like syntax
-    let formatted = text
-        .replace(/\*\*([^\*]+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>')
-        .replace(/^[\-\•]\s+(.+)$/gm, '<li>$1</li>')
-        .replace(/(<li>.*?<\/li>\n?)+/gs, '<ul>$&</ul>')
-        .replace(/^\d+\.\s+(.+)$/gm, '<li>$1</li>');
-    
-    content.innerHTML = formatted;
+    // Text stays text. Only **bold** is shown as bold.
+    text.split(/\*\*([^*]+)\*\*/).forEach((part, i) => {
+        const piece = document.createElement(i % 2 ? 'strong' : 'span');
+        piece.textContent = part;
+        content.appendChild(piece);
+    });
     contentWrapper.appendChild(content);
     
     msgDiv.appendChild(avatar);
@@ -490,75 +491,32 @@ function showLoading() {
 }
 
 function addInvoiceResult(data) {
-    const msgDiv = document.createElement('div');
-    msgDiv.className = 'message ai-message';
-    
-    const avatar = document.createElement('div');
-    avatar.className = 'message-avatar';
-    avatar.textContent = 'AI';
-    
-    const contentWrapper = document.createElement('div');
-    
-    // Generate response text
-    const decision = (data.decision || 'pending').toLowerCase();
-    let responseText = '';
-    
-    if (decision === 'autopaid') {
-        responseText = 'Invoice approved and paid automatically!';
-    } else if (decision === 'waiting_for_review' || decision === 'flagged') {
-        responseText = 'Invoice needs review. Check the Flagged tab.';
-    } else {
-        responseText = 'Invoice processed successfully.';
-    }
-    
-    if (data.reason) {
-        responseText += `\n\n**Reason:** ${data.reason}`;
-    }
-    
-    const textContent = document.createElement('div');
-    textContent.className = 'message-content';
-    textContent.innerHTML = responseText.replace(/\*\*([^\*]+?)\*\*/g, '<strong>$1</strong>');
-    contentWrapper.appendChild(textContent);
-    
-    // Invoice card
+    const bill = data.bill;
+    const message = addMessage(data.problem ? data.message : `Bill #${bill.invoice_id}: **${bill.decision_label}**`, false);
     const card = document.createElement('div');
     card.className = 'invoice-result';
     
-    const badge = decision === 'autopaid' ? 'badge-success' : 
-                  decision === 'flagged' || decision === 'waiting_for_review' ? 'badge-warning' : 
-                  'badge-info';
-    
-    card.innerHTML = `
-        <div class="invoice-header">
-            <span class="invoice-id">#${data.invoice_id}</span>
-            <span class="badge ${badge}">${decision.toUpperCase().replace('_', ' ')}</span>
-        </div>
-        <div class="invoice-grid">
-            <div class="invoice-field">
-                <label>Supplier</label>
-                <value>${data.data.supplier_name || 'N/A'}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Amount</label>
-                <value>₹${parseFloat(data.data.amount || 0).toFixed(2)}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Invoice No</label>
-                <value>${data.data.invoice_no || 'N/A'}</value>
-            </div>
-            <div class="invoice-field">
-                <label>Date</label>
-                <value>${data.data.invoice_date || 'N/A'}</value>
-            </div>
-        </div>
-    `;
-    
-    contentWrapper.appendChild(card);
-    
-    msgDiv.appendChild(avatar);
-    msgDiv.appendChild(contentWrapper);
-    
-    messagesArea.appendChild(msgDiv);
+    const lines = [
+        ['Decision', bill.decision_label],
+        ['Supplier', bill.supplier_name || 'Not read'],
+        ['Amount', bill.amount === null ? 'Not read' : '₹' + bill.amount.toLocaleString('en-IN', { minimumFractionDigits: bill.amount % 1 ? 2 : 0, maximumFractionDigits: 2 })],
+        ['Bill number', bill.invoice_no || 'Not read'],
+        ['Date', bill.invoice_date || 'Not read'],
+    ];
+    if (bill.reason_sentence) lines.push(['Why', bill.reason_sentence]);
+    if (bill.transaction_id) lines.push(['Test payment', bill.transaction_id]);
+    for (const [name, value] of lines) {
+        const line = document.createElement('div');
+        const label = document.createElement('strong');
+        label.textContent = name + ': ';
+        line.append(label, value);
+        card.appendChild(line);
+    }
+    const link = document.createElement('a');
+    link.href = `/invoice/${bill.invoice_id}`;
+    link.textContent = 'See all seven checks';
+    card.appendChild(link);
+    message.lastElementChild.appendChild(card);
     messagesArea.scrollTop = messagesArea.scrollHeight;
 }
 
@@ -626,7 +584,13 @@ chatForm.addEventListener('submit', async (e) => {
         loading.remove();
         
         if (res.ok && data.reply) {
-            addMessage(data.reply, false);
+            const answer = addMessage(data.reply, false);
+            if (data.cited_rules) {
+                const rules = document.createElement('div');
+                rules.className = 'cited';
+                rules.textContent = 'Policy: ' + data.cited_rules.join(', ');
+                answer.lastElementChild.appendChild(rules);
+            }
         } else {
             addMessage('Error: ' + (data.error || 'Error occurred'), false);
         }

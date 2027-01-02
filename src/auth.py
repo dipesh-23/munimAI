@@ -6,6 +6,8 @@ from typing import Optional
 from werkzeug.security import check_password_hash, generate_password_hash
 import sqlite3
 
+from src.audit import record
+
 
 def hash_password(password: str) -> str:
     """
@@ -76,9 +78,12 @@ def get_session_user(conn: sqlite3.Connection, session_id: str) -> Optional[str]
 
 def delete_session(conn: sqlite3.Connection, session_id: str) -> None:
     """
-    Delete a session (logout).
+    Delete a session (logout), together with its audit entry.
     """
     cursor = conn.cursor()
+    session = cursor.execute("SELECT email FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if session:
+        record(conn, "logout", actor=session["email"])
     cursor.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
     conn.commit()
 
@@ -87,20 +92,21 @@ def login(conn: sqlite3.Connection, email: str, password: str) -> Optional[str]:
     """
     Authenticate a user and create a session.
     Returns session_id if successful, None otherwise.
+    
+    Both leave an audit entry. The typed e-mail is saved only if it belongs to a user,
+    because people sometimes type their password there by mistake.
     """
     cursor = conn.cursor()
     cursor.execute("SELECT password_hash FROM users WHERE email = ?", (email,))
     row = cursor.fetchone()
 
-    if not row:
+    if not row or not verify_password(password, row["password_hash"]):
+        record(conn, "login_failed", actor=email if row else None)
+        conn.commit()
         return None
 
-    password_hash = row["password_hash"]
-
-    if not verify_password(password, password_hash):
-        return None
-
-    # Create session
+    # The session and its audit entry are saved together, by create_session()
+    record(conn, "login", actor=email)
     return create_session(conn, email)
 
 

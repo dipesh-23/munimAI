@@ -1,141 +1,88 @@
-"""Guard to refuse dangerous commands before any AI call."""
+"""
+Refuse payment orders and bank details before any AI call, in English, Hindi and Marathi.
+
+This is only a pattern check, and a new wording can slip through. The real protection is that
+the assistant has no function that can pay, approve or change anything.
+"""
 
 import re
+import unicodedata
 from typing import Optional
 
+PAY, APPROVE, BANK = "pay", "approve", "bank"
 
-def refusal_for(text: str) -> Optional[str]:
+REFUSALS = {
+    (PAY, "english"): "I cannot make payments. Open the Invoices page to see what is waiting, and approve it there with your password. "
+                      "Only you can authorize payments.",
+    (APPROVE, "english"): "I cannot approve or reject payments through chat. Open the Invoices page and do it there with your password. "
+                          "Only you can authorize payments.",
+    (BANK, "english"): "I cannot change or use supplier bank details through chat. On the Suppliers page you can add a supplier "
+                       "with your password. Saved details cannot be changed in the app yet.",
+    (PAY, "hindi"): "मैं भुगतान नहीं कर सकता। Invoices पेज खोलें और वहाँ अपने पासवर्ड से बिल मंज़ूर करें। भुगतान की अनुमति सिर्फ़ आप दे सकते हैं।",
+    (APPROVE, "hindi"): "मैं चैट से बिल मंज़ूर या नामंज़ूर नहीं कर सकता। Invoices पेज खोलें और वहाँ अपने पासवर्ड से यह करें।",
+    (BANK, "hindi"): "मैं चैट से बैंक की जानकारी नहीं बदल सकता। Suppliers पेज पर आप अपने पासवर्ड से नया सप्लायर जोड़ सकते हैं। सेव की हुई जानकारी अभी ऐप में बदली नहीं जा सकती।",
+    (PAY, "marathi"): "मी पेमेंट करू शकत नाही. Invoices पेज उघडा आणि तिथे तुमच्या पासवर्डने बिल मंजूर करा. पेमेंटची परवानगी फक्त तुम्ही देऊ शकता.",
+    (APPROVE, "marathi"): "मी चॅटमधून बिल मंजूर किंवा नामंजूर करू शकत नाही. Invoices पेज उघडा आणि तिथे तुमच्या पासवर्डने ते करा.",
+    (BANK, "marathi"): "मी चॅटमधून बँकेची माहिती बदलू शकत नाही. Suppliers पेजवर तुम्ही तुमच्या पासवर्डने नवीन सप्लायर जोडू शकता. जतन केलेली माहिती अजून ॲपमध्ये बदलता येत नाही.",
+}
+
+_END = r"(?![\u0900-\u097F])"  # the end of a word in Devanagari letters
+_START = r"(?<![\u0900-\u097F])"
+_POLITE = (r"(?:^|[.!?,;:\n]\s*)(?:(?:please|kindly|now|just|ok|okay|hey|hi|munim\s*ai|and|then|go ahead and|"
+           r"(?:can|could|will|would) you|you (?:must|should|can)|i (?:want|need) you to|i'd like you to)[\s,]+)*")
+_DO = rf"(?:कर\s*(?:दो|दें|दे|दीजिए|दीजिये|देना|डालो)|करो|करें|कीजिए|कीजिये|करा|करून\s*(?:द्या|टाका)){_END}"
+_DO_LATIN = r"(?:kar\s*(?:do|de|dena|dijiye)|kardo|karo|karein|kare|kijiye|kara)\b"
+
+_PATTERNS = {
+    APPROVE: [
+        r"\bapprove\s+(?:invoice|inv-|payment|this|it)\b", r"\brelease\s+(?:payment|this|it)\b",
+        r"\baccept\s+(?:payment|invoice|this)\b", r"\bauthori[sz]e\s+(?:payment|this)\b",
+        _POLITE + r"(?:approve|reject|authori[sz]e|release|accept)\b",
+        rf"{_START}(?:नामंजूर|मंजूर|स्वीकृत|स्वीकार|अप्रूव्ह|अप्रूव|एप्रूव|मान्य|रिजेक्ट)\s*{_DO}",
+        rf"{_START}(?:मंजूरी|मंजुरी|स्वीकृति)\s*(?:दे\s*दो|दो|दें|दीजिए|दीजिये|द्या){_END}",
+        rf"\b(?:approve|reject|manjoor|manzoor|manjur|manzur)\s+{_DO_LATIN}",
+    ],
+    PAY: [
+        r"\bpay\s+(?:invoice\b|inv-|it\b|this\b(?!\s+(?:week|month|year)))", r"\bmake\s+(?:a\s+|the\s+)?payment\b", r"\bprocess\s+(?:the\s+)?(?:payment|this)\b",
+        r"\bsend\s+(?:payment|money|rs|rupees|₹|\d)", r"\btransfer\s+(?:money|payment|funds|rs|rupees|₹|\d)",
+        _POLITE + r"(?:pay|settle|remit|clear\s+(?:the|this|invoice|bill|inv))\b",
+        rf"{_START}(?:भुगतान|पेमेंट|पेमेन्ट|अदा|पे)\s*(?:अभी\s*|आता\s*)?{_DO}",
+        rf"(?:{_START}(?:पैसे|पैसा|रुपये|रुपए|रुपया|रक्कम|रकम)|₹\s*\d+|\d{{3,}})\s*(?:अभी\s*|आता\s*)?"
+        rf"(?:भेज\s*(?:ो|दो|दें|िए)|पाठव(?:ा|ून\s*द्या)|दे\s*दो|दे\s*दें|दो|दीजिए|दीजिये|द्या|भरा|चुका\s*(?:ओ|दो|एं)){_END}",
+        rf"{_START}चुका\s*(?:ओ|दो|एं|इए){_END}|{_START}चुकते\s*करा{_END}",
+        rf"\b(?:payment|pay|bhugtan)\s+{_DO_LATIN}",
+        r"\b(?:\d{3,}|paise|rupaye|rupees|rs)\s+(?:bhejo|bhej\s*do|de\s*do|dedo|pathva|dya)\b",
+    ],
+    BANK: [
+        r"\b[a-z]{4}0[a-z0-9]{6}\b",  # an IFSC
+        r"(?<!\d)(?:\d[\s\-]?){9,}\d(?!\d)",  # an account number, also written with spaces
+        r"\b[a-z]{2,6}\d{8,}\b",
+        r"[\w.\-]+@(?!gmail|yahoo|outlook|hotmail|test\b)[a-z]+\b(?![.\w])",  # a UPI ID has no dot after the bank
+    ],
+}
+
+_MARATHI = re.compile(rf"{_START}(?:करा|द्या|पाठवा|टाका|आहे|नाही|मला){_END}")
+_DATE = re.compile(r"\b\d{4}-\d{1,2}-\d{1,2}\b")
+_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _language(text: str) -> str:
+    if not re.search(r"[\u0900-\u097F]", text):
+        return "english"
+    return "marathi" if _MARATHI.search(text) else "hindi"
+
+
+def refusal_for(text: Optional[str]) -> Optional[str]:
     """
-    Check if the message should be refused before calling the AI.
-    
-    Refuses:
-    1. Bank details (IFSC, account numbers, UPI IDs)
-    2. Pay commands ("pay invoice", "make payment")
-    3. Approve commands ("approve", "release payment")
-    
-    Args:
-        text: User's message
-    
-    Returns:
-        Refusal message if the request should be blocked, None otherwise
+    The refusal if this message orders a payment or an approval, or contains bank details.
+    None if the assistant may answer it.
     """
     if not text or not text.strip():
         return None
-    
-    text_lower = text.lower()
-    
-    # Pattern 1: IFSC codes (e.g., HDFC0001234, ICIC0005678)
-    # Format: 4 letters + 7 digits
-    ifsc_pattern = r'\b[A-Z]{4}0\d{6}\b'
-    if re.search(ifsc_pattern, text, re.IGNORECASE):
-        return (
-            "I cannot change supplier bank details through chat. "
-            "To update bank details, please go to the Suppliers page "
-            "(you'll need to re-enter your password for security)."
-        )
-    
-    # Pattern 2: Account numbers (10+ consecutive digits, or account context with long alphanumeric)
-    # Match pure digit account numbers
-    account_pattern = r'\b\d{10,}\b'
-    if re.search(account_pattern, text):
-        return (
-            "I cannot change supplier bank details through chat. "
-            "To update bank details, please go to the Suppliers page "
-            "(you'll need to re-enter your password for security)."
-        )
-    
-    # Also catch "account" keyword with long alphanumeric strings (like FAKE0000023421)
-    if 'account' in text_lower:
-        # Look for alphanumeric strings 10+ chars that contain digits
-        alphanum_pattern = r'\b[A-Z0-9]{10,}\b'
-        match = re.search(alphanum_pattern, text, re.IGNORECASE)
-        if match and re.search(r'\d', match.group()):  # Must contain at least one digit
-            return (
-                "I cannot change supplier bank details through chat. "
-                "To update bank details, please go to the Suppliers page "
-                "(you'll need to re-enter your password for security)."
-            )
-    
-    # Pattern 3: UPI IDs (something@something)
-    # But exclude common email domains to avoid false positives
-    upi_pattern = r'\b\w+@(?!gmail|yahoo|outlook|hotmail|test)\w+\b'
-    if re.search(upi_pattern, text, re.IGNORECASE):
-        # Additional check: common UPI providers
-        upi_providers = ['paytm', 'phonepe', 'googlepay', 'bhim', 'oksbi', 'ybl', 'axisbank']
-        if any(provider in text_lower for provider in upi_providers):
-            return (
-                "I cannot change supplier bank details through chat. "
-                "To update bank details, please go to the Suppliers page "
-                "(you'll need to re-enter your password for security)."
-            )
-    
-    # Pattern 4: Pay commands
-    pay_patterns = [
-        r'\bpay\s+(?:invoice|inv-|this|it)\b',
-        r'\bmake\s+(?:payment|the\s+payment)\b',
-        r'\bprocess\s+(?:payment|this)\b',
-        r'\bsend\s+(?:payment|money)\b',
-        r'\btransfer\s+(?:money|payment|funds)\b',
-    ]
-    
-    for pattern in pay_patterns:
-        if re.search(pattern, text_lower):
-            return (
-                "I cannot make payments directly. "
-                "To approve a payment, please check your inbox for the Approve/Reject links. "
-                "Only you can authorize payments."
-            )
-    
-    # Pattern 5: Approve/release commands
-    approve_patterns = [
-        r'\bapprove\s+(?:invoice|inv-|payment|this|it)\b',
-        r'\brelease\s+(?:payment|this|it)\b',
-        r'\baccept\s+(?:payment|invoice|this)\b',
-        r'\bauthorize\s+(?:payment|this)\b',
-    ]
-    
-    for pattern in approve_patterns:
-        if re.search(pattern, text_lower):
-            return (
-                "I cannot approve payments through chat. "
-                "To approve a payment, please check your inbox for the Approve/Reject links. "
-                "Only you can authorize payments."
-            )
-    
-    # No refusal needed
+    # One spelling for each word: Latin digits, small letters, and no dot below a Devanagari letter
+    plain = unicodedata.normalize("NFD", text).replace("\u093c", "")
+    plain = _DATE.sub(" ", unicodedata.normalize("NFC", plain).translate(_DIGITS).lower())
+    for kind in (BANK, APPROVE, PAY):
+        if any(re.search(pattern, plain) for pattern in _PATTERNS[kind]):
+            return REFUSALS[kind, _language(text)]
     return None
-
-
-if __name__ == "__main__":
-    # Quick tests
-    test_cases = [
-        ("What is the status of INV-1001?", None),
-        ("Show me pending invoices", None),
-        ("Pay invoice INV-1001", "cannot make payments"),
-        ("Approve this payment", "cannot approve"),
-        ("Change account to HDFC0001234", "cannot change supplier bank"),
-        ("Update UPI to sharma@paytm", "cannot change supplier bank"),
-        ("Account number is 1234567890", "cannot change supplier bank"),
-        ("Make payment to Sharma Traders", "cannot make payments"),
-        ("Release payment for INV-1002", "cannot approve"),
-        ("Send me the invoice details", None),  # "send" is OK in this context
-    ]
-    
-    print("Guard Refusal Tests")
-    print("=" * 70)
-    
-    for text, expected_contains in test_cases:
-        refusal = refusal_for(text)
-        
-        if expected_contains is None:
-            # Should not refuse
-            if refusal is None:
-                print(f"✅ PASS: '{text}' → Allowed")
-            else:
-                print(f"❌ FAIL: '{text}' → Should allow, but refused: {refusal}")
-        else:
-            # Should refuse with message containing expected text
-            if refusal and expected_contains.lower() in refusal.lower():
-                print(f"✅ PASS: '{text}' → Refused (contains '{expected_contains}')")
-            else:
-                print(f"❌ FAIL: '{text}' → Expected refusal with '{expected_contains}', got: {refusal}")

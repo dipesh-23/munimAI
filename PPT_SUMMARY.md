@@ -1,4 +1,6 @@
 # MunimAI - Presentation Summary
+
+> **Older document.** Parts of it no longer match the code, and its numbers were not measured. See `README.md` for what the app does today, and `guide-docs/deck-corrections.md` for the corrections.
 **AI-Powered Invoice Processing & Payment Automation for Indian Small Businesses**
 
 ---

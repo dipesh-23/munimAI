@@ -1,0 +1,54 @@
+{# The password box for Approve and Reject. A page opens it with openBox('approve' or 'reject', number). #}
+<div id="approveBox" class="overlay" hidden>
+    <form class="dialog" id="approveForm">
+        <h3 id="boxTitle"></h3>
+        <div id="boxChecks" class="box-body"></div>
+        <label for="boxPassword">Your password</label>
+        <input type="password" id="boxPassword" autocomplete="current-password">
+        <div id="boxError" class="alert alert-error" hidden></div>
+        <div class="dialog-buttons">
+            <button type="button" class="btn-secondary" onclick="closeBox()">Cancel</button>
+            <button type="submit" id="boxButton"></button>
+        </div>
+    </form>
+</div>
+<script>
+let boxAction = null, boxNumber = null;
+const box = id => document.getElementById(id);
+
+function boxSays(text) { box('boxError').textContent = text; box('boxError').hidden = !text; }
+function closeBox() { box('approveBox').hidden = true; box('boxPassword').value = ''; }
+
+async function openBox(action, number) {
+    boxAction = action; boxNumber = number; boxSays('');
+    box('boxTitle').textContent = action === 'approve' ? `Approve and pay bill #${number}?` : `Reject bill #${number}?`;
+    box('boxButton').textContent = action === 'approve' ? 'Approve and pay' : 'Reject';
+    box('boxButton').className = action === 'approve' ? '' : 'btn-danger';
+    box('boxChecks').textContent = 'Loading the checks...';
+    box('boxPassword').value = '';
+    box('approveBox').hidden = false;
+    // The server writes this part, so every value in it is text.
+    const reply = await fetch(`/invoice/${number}/failed-checks`);
+    if (reply.ok) box('boxChecks').innerHTML = await reply.text();
+    else box('boxChecks').textContent = 'The checks could not be loaded.';
+    box('boxPassword').focus();
+}
+
+box('approveForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!box('boxPassword').value) return boxSays('Enter your password.');
+    box('boxButton').disabled = true;
+    try {
+        const address = boxAction === 'approve' ? 'confirm-flagged' : 'reject';
+        const reply = await fetch(`/api/invoices/${boxNumber}/${address}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: box('boxPassword').value })
+        });
+        const data = await reply.json();
+        if (reply.ok) location.reload();
+        else boxSays(data.error || 'This did not work. Please try again.');
+    } catch { boxSays('The app could not be reached. Please try again.'); }
+    box('boxButton').disabled = false;
+});
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeBox(); });
+</script>

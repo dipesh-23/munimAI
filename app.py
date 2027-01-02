@@ -1,10 +1,14 @@
 """MunimAI Flask application."""
 
-from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response, send_from_directory
-from datetime import datetime
+from flask import Flask, render_template, request, jsonify, redirect, url_for, make_response
+from datetime import date, datetime
 from pathlib import Path
-import json
+from uuid import uuid4
 import logging
+import math
+import os
+import re
+import time
 
 # Configure logging
 logging.basicConfig(
@@ -13,33 +17,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+from src.audit import entries as audit_entries, record
 from src.db import get_connection, init_db, load_all_data
-from src.auth import login, get_session_user, delete_session, verify_password, get_user, hash_password
-
-# Import RAG functions
-from src.rag import get_policy, search as search_policy, found_rule_ids
+from src.auth import login, get_session_user, delete_session, verify_password, get_user
+from src.dashboard import rupees, shown
+from src.explain import bill_counts, bill_view, latest_bills, money
+from src.masking import mask_account, mask_ifsc, mask_text, mask_upi
+from src.payment_processor import approve_invoice, finish_after_restart, order_matches, reject_invoice, week_total
 
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False  # Allow non-ASCII characters in JSON responses
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024  # an upload may have 10 MB
 
-# Initialize database on startup
+# For templates: {{ value|shown }}, {{ amount|rupees }} and {{ amount|money }} write "Not read" for a missing value
+app.jinja_env.filters.update(shown=shown, rupees=rupees, money=money)
+
+SHOP_SETTINGS_MISSING = "Shop settings are missing. Restart the app to load them from data/shop.csv."
+BILLS_ON_A_PAGE = 500
+UNKNOWN_SUPPLIER = "This supplier is not in your supplier list. Add the supplier first."
+
+# Initialize database on startup. An upgrade that cannot be done safely stops the app here.
 init_db()
 load_all_data()
 
-# Load payment policy on startup (embeds rules once)
-logger.info("Loading payment policy...")
+# Save test payments that were made but not saved, and hold bills that have no decision yet.
+# Each later step tries this again, so a problem here does not have to stop the app.
 try:
-    # Use fake embeddings if no API key (for tests)
-    import os
-    if not os.getenv("GEMINI_API_KEY"):
-        logger.warning("No API key found, policy search will be disabled")
-        policy_rules = []
-    else:
-        policy_rules = get_policy()
-        logger.info("Policy loaded: %d rules", len(policy_rules))
+    finish_after_restart()
 except Exception as e:
-    logger.error("Failed to load policy: %s", e, exc_info=True)
-    policy_rules = []
+    logger.error("Finishing old business failed: %s", type(e).__name__)
 
 
 def get_current_user():
@@ -69,21 +75,48 @@ def require_login():
     pass  # This is a manual check in each route
 
 
-def mask_account(account_no: str) -> str:
-    """Mask account number: show last 4 digits only."""
-    if not account_no or len(account_no) < 4:
-        return "****"
-    return "XXXXXX" + account_no[-4:]
+def password_is_right(conn, user, password, **about):
+    """
+    Check the owner's password again. A wrong one leaves an audit entry.
+    
+    about: which bill or supplier it was for, in the fields of record()
+    """
+    row = conn.execute("SELECT password_hash FROM users WHERE email = ?", (user,)).fetchone()
+    if row and verify_password(password, row["password_hash"]):
+        return True
+    record(conn, "password_refused", actor=user, **about)
+    conn.commit()
+    return False
 
 
-def mask_upi(upi_id: str) -> str:
-    """Mask UPI ID: show first 2 chars and domain."""
-    if not upi_id:
-        return ""
-    parts = upi_id.split("@")
-    if len(parts) != 2:
-        return "XX@" + parts[0] if parts else ""
-    return parts[0][:2] + "***@" + parts[1]
+def supplier_on_file(conn, supplier_id):
+    """The supplier number if it is in the supplier list, otherwise None."""
+    row = conn.execute("SELECT supplier_id FROM suppliers WHERE supplier_id = ?", (supplier_id,)).fetchone()
+    return row["supplier_id"] if row else None
+
+
+def posted():
+    """The JSON object that was sent, or an empty one."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def text_of(data, name):
+    """One sent value as text without spaces around it. Anything that is not text counts as empty."""
+    value = data.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def next_number(conn, table, column, prefix):
+    """The next free number, such as SUP009 after SUP008."""
+    used = [re.fullmatch(prefix + r"(\d+)", row[0]) for row in conn.execute(f"SELECT {column} FROM {table}")]
+    return f"{prefix}{max([int(number.group(1)) for number in used if number], default=0) + 1:03d}"
+
+
+@app.errorhandler(413)
+def too_large(error):
+    """The file, or anything else that was sent, is over the limit."""
+    return jsonify({"error": "This file is larger than 10 MB. Please choose a smaller one."}), 413
 
 
 # ============================================================
@@ -105,23 +138,26 @@ def login_page():
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
-    data = request.json
-    email = data.get("email", "").strip()
-    password = data.get("password", "")
+    data = posted()
+    email = text_of(data, "email")
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
 
     if not email or not password:
         return jsonify({"error": "Email and password required"}), 400
 
     conn = get_connection()
-    session_id = login(conn, email, password)
-    conn.close()
+    try:
+        session_id = login(conn, email, password)
+    finally:
+        conn.close()
 
     if not session_id:
         return jsonify({"error": "Invalid email or password"}), 401
 
     # Set session cookie
     resp = make_response(jsonify({"success": True}))
-    resp.set_cookie("session_id", session_id, httponly=True, max_age=24*60*60)  # 24 hours
+    # Scripts cannot read the cookie, and other sites cannot use it to send a form
+    resp.set_cookie("session_id", session_id, httponly=True, samesite="Lax", secure=request.is_secure, max_age=24*60*60)  # 24 hours
     return resp
 
 
@@ -130,11 +166,13 @@ def api_logout():
     session_id = request.cookies.get("session_id")
     if session_id:
         conn = get_connection()
-        delete_session(conn, session_id)
-        conn.close()
+        try:
+            delete_session(conn, session_id)
+        finally:
+            conn.close()
 
     resp = make_response(jsonify({"success": True}))
-    resp.set_cookie("session_id", "", expires=0)
+    resp.set_cookie("session_id", "", expires=0, httponly=True, samesite="Lax", secure=request.is_secure)
     return resp
 
 
@@ -166,7 +204,13 @@ def audit_page():
     if not user:
         return redirect(url_for("login_page"))
 
-    return render_template("audit.html")
+    conn = get_connection()
+    try:
+        entries = audit_entries(conn)
+    finally:
+        conn.close()
+
+    return render_template("audit.html", entries=entries)
 
 
 @app.route("/api/settings", methods=["GET"])
@@ -185,16 +229,7 @@ def api_get_settings():
         if row:
             settings = dict(row)
         else:
-            # Default settings
-            settings = {
-                "shop_name": "Gupta General Stores",
-                "owner_name": "Ramesh Gupta",
-                "weekly_budget": 50000.0,
-                "autopay_limit": 10000.0,
-                "tolerance_pct": 5.0,
-                "tolerance_abs": 100.0,
-                "confidence_threshold": 0.8
-            }
+            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
         
         return jsonify({
             "success": True,
@@ -205,146 +240,51 @@ def api_get_settings():
         conn.close()
 
 
-@app.route("/api/settings/autopay", methods=["POST"])
-def api_update_autopay_limit():
+def save_limit(column, message):
+    """
+    Change one limit in the shop row, after the owner's password. Leaves an audit entry.
+    
+    column: "autopay_limit" or "weekly_budget", never something that was sent
+    """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    autopay_limit = data.get("autopay_limit")
-    
-    if autopay_limit is None or autopay_limit < 0:
-        return jsonify({"error": "Invalid autopay limit"}), 400
-    
+    data = posted()
+    value, password = data.get(column), data.get("password")
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not is_number or not 0 <= value < 1e12:  # not-a-number fails this comparison too
+        return jsonify({"error": "The amount must be a number, zero or more."}), 400
+    if not password or not isinstance(password, str):
+        return jsonify({"error": "Enter your password to change this limit."}), 400
+
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Check if shop config exists
-        cursor.execute("SELECT COUNT(*) FROM shop")
-        exists = cursor.fetchone()[0] > 0
-        
-        if exists:
-            cursor.execute("""
-                UPDATE shop
-                SET autopay_limit = ?
-            """, (autopay_limit,))
-        else:
-            # Insert default config with new limit
-            cursor.execute("""
-                INSERT INTO shop (shop_name, owner_name, weekly_budget, autopay_limit, tolerance_pct, tolerance_abs, confidence_threshold)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("Gupta General Stores", "Ramesh Gupta", 50000.0, autopay_limit, 5.0, 100.0, 0.8))
-        
+        if not password_is_right(conn, user, password, field=column):
+            return jsonify({"error": "Incorrect password"}), 401
+        # There is one shop row. If it is missing, say so: never invent the other limits.
+        before = conn.execute(f"SELECT {column} FROM shop LIMIT 1").fetchone()
+        if before is None:
+            return jsonify({"error": SHOP_SETTINGS_MISSING}), 500
+        conn.execute(f"UPDATE shop SET {column} = ?", (value,))
+        record(conn, "settings_change", actor=user, field=column, amount=value, earlier_amount=before[column])
         conn.commit()
-        
-        logger.info(f"Autopay limit updated to ₹{autopay_limit} by {user}")
-        
-        # Now check for flagged invoices that can be auto-approved with new limit
-        cursor.execute("""
-            SELECT invoice_id, amount, decision, reason, matched_order_id
-            FROM invoices
-            WHERE (decision = 'waiting_for_review' OR decision = 'flagged')
-            AND matched_order_id IS NOT NULL
-            AND amount <= ?
-        """, (autopay_limit,))
-        
-        eligible_invoices = cursor.fetchall()
-        moved_count = 0
-        
-        for invoice in eligible_invoices:
-            inv_id = invoice["invoice_id"]
-            inv_amount = invoice["amount"]
-            inv_reason = invoice["reason"] or ""
-            
-            # Only move if flagged due to amount/autopay limit (not bank issues)
-            if "over_limit" in inv_reason.lower() or "autopay" in inv_reason.lower() or "amount" in inv_reason.lower():
-                # Move to Done
-                cursor.execute("""
-                    UPDATE invoices
-                    SET decision = 'autopaid',
-                        decided_by = 'autopay_limit_increased',
-                        reason = ?,
-                        decided_at = ?,
-                        payment_status = 'completed',
-                        paid_at = ?
-                    WHERE invoice_id = ?
-                """, (
-                    f"Auto-approved after limit increased to ₹{autopay_limit:,.0f}. Amount: ₹{inv_amount:,.0f}",
-                    datetime.utcnow().isoformat(),
-                    datetime.utcnow().isoformat(),
-                    inv_id
-                ))
-                moved_count += 1
-                logger.info(f"Auto-approved invoice {inv_id} (₹{inv_amount}) after limit increase")
-        
-        conn.commit()
-        
-        return jsonify({
-            "success": True,
-            "autopay_limit": autopay_limit,
-            "invoices_moved": moved_count,
-            "message": f"Limit updated. {moved_count} invoice(s) auto-approved." if moved_count > 0 else "Limit updated."
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to update autopay limit: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
     finally:
         conn.close()
+
+    return jsonify({"success": True, column: value, "message": message})
+
+
+@app.route("/api/settings/autopay", methods=["POST"])
+def api_update_autopay_limit():
+    # Saving a limit never changes an invoice. Only decide_payment() decides,
+    # and only the owner approves an invoice that is held.
+    return save_limit("autopay_limit", "Limit saved. Invoices that are already held stay held until you approve them.")
 
 
 @app.route("/api/settings/budget", methods=["POST"])
 def api_update_weekly_budget():
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    data = request.json
-    weekly_budget = data.get("weekly_budget")
-    
-    if weekly_budget is None or weekly_budget < 0:
-        return jsonify({"error": "Invalid weekly budget"}), 400
-    
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Check if shop config exists
-        cursor.execute("SELECT COUNT(*) FROM shop")
-        exists = cursor.fetchone()[0] > 0
-        
-        if exists:
-            cursor.execute("""
-                UPDATE shop
-                SET weekly_budget = ?
-            """, (weekly_budget,))
-        else:
-            # Insert default config with new budget
-            cursor.execute("""
-                INSERT INTO shop (shop_name, owner_name, weekly_budget, autopay_limit, tolerance_pct, tolerance_abs, confidence_threshold)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("Gupta General Stores", "Ramesh Gupta", weekly_budget, 10000.0, 5.0, 100.0, 0.8))
-        
-        conn.commit()
-        
-        logger.info(f"Weekly budget updated to ₹{weekly_budget} by {user}")
-        
-        return jsonify({
-            "success": True,
-            "weekly_budget": weekly_budget
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to update weekly budget: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return save_limit("weekly_budget", "Budget saved. It counts from the next bill on.")
 
 
 @app.route("/api/suppliers", methods=["GET"])
@@ -366,7 +306,7 @@ def api_get_suppliers():
             "supplier_id": row["supplier_id"],
             "name": row["name"],
             "account_masked": mask_account(row["account_no"]),
-            "ifsc": row["ifsc"],  # IFSC is public routing code, not sensitive
+            "ifsc_masked": mask_ifsc(row["ifsc"]),
             "upi_masked": mask_upi(row["upi_id"]) if row["upi_id"] else "",
             "status": row["status"],
         })
@@ -384,34 +324,30 @@ def api_get_supplier_details(supplier_id):
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    password = data.get("password", "")
-
-    if not password:
+    password = posted().get("password")
+    if not password or not isinstance(password, str):
         return jsonify({"error": "Password required to view full details"}), 400
 
-    # Verify password
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-    row = cursor.fetchone()
+    try:
+        if not password_is_right(conn, user, password, supplier_id=supplier_on_file(conn, supplier_id)):
+            return jsonify({"error": "Incorrect password"}), 401
 
-    if not row or not verify_password(password, row["password_hash"]):
+        # Get full supplier details
+        supplier_row = conn.execute("""
+            SELECT supplier_id, name, account_no, ifsc, upi_id, status
+            FROM suppliers
+            WHERE supplier_id = ?
+        """, (supplier_id,)).fetchone()
+
+        if not supplier_row:
+            return jsonify({"error": "Supplier not found"}), 404
+
+        # Saved before the details leave the server. If it cannot be saved, nothing is shown.
+        record(conn, "bank_details_viewed", actor=user, supplier_id=supplier_row["supplier_id"])
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Incorrect password"}), 401
-
-    # Get full supplier details
-    cursor.execute("""
-        SELECT supplier_id, name, account_no, ifsc, upi_id, status
-        FROM suppliers
-        WHERE supplier_id = ?
-    """, (supplier_id,))
-    
-    supplier_row = cursor.fetchone()
-    conn.close()
-
-    if not supplier_row:
-        return jsonify({"error": "Supplier not found"}), 404
 
     return jsonify({
         "success": True,
@@ -426,6 +362,19 @@ def api_get_supplier_details(supplier_id):
     })
 
 
+def supplier_problem(name, account_no, ifsc, upi_id):
+    """What is wrong with these supplier details, or None."""
+    if not name:
+        return "Enter the supplier's name."
+    if not re.fullmatch(r"[A-Z0-9]{6,20}", account_no):
+        return "The account number must have 6 to 20 letters or digits, without spaces."
+    if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+        return "The IFSC must have 4 letters, a zero, and 6 letters or digits, such as ABCD0123456."
+    if upi_id and not re.fullmatch(r"[\w.\-]+@[A-Za-z]+", upi_id):
+        return "The UPI ID must look like name@bank."
+    return None
+
+
 @app.route("/api/suppliers", methods=["POST"])
 def api_edit_supplier():
     """
@@ -436,84 +385,68 @@ def api_edit_supplier():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    supplier_id = data.get("supplier_id", "").strip()
-    name = data.get("name", "").strip()
-    account_no = data.get("account_no", "").strip()
-    ifsc = data.get("ifsc", "").strip()
-    upi_id = data.get("upi_id", "").strip()
-    password = data.get("password", "")
+    data = posted()
+    supplier_id, name = text_of(data, "supplier_id"), text_of(data, "name")
+    account_no, ifsc = text_of(data, "account_no").upper(), text_of(data, "ifsc").upper()
+    upi_id, password = text_of(data, "upi_id"), data.get("password")
 
-    if not password:
+    if not password or not isinstance(password, str):
         return jsonify({"error": "Password required to change supplier details"}), 400
+    problem = supplier_problem(name, account_no, ifsc, upi_id)
+    if problem:
+        return jsonify({"error": problem}), 400
 
-    # Verify password
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-    row = cursor.fetchone()
+    try:
+        if not password_is_right(conn, user, password, supplier_id=supplier_on_file(conn, supplier_id)):
+            return jsonify({"error": "Incorrect password"}), 401
 
-    if not row or not verify_password(password, row["password_hash"]):
-        conn.close()
-        return jsonify({"error": "Incorrect password"}), 401
+        # Two suppliers with one name could not be told apart on a bill
+        same_name = conn.execute("SELECT supplier_id FROM suppliers WHERE LOWER(TRIM(name)) = ? AND supplier_id != ?",
+                                 (name.lower(), supplier_id)).fetchone()
+        if same_name:
+            return jsonify({"error": f"{same_name['supplier_id']} already has this name."}), 400
+        supplier_id = supplier_id or next_number(conn, "suppliers", "supplier_id", "SUP")
 
-    # Check if editing or adding
-    cursor.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,))
-    existing = cursor.fetchone()
+        # Check if editing or adding
+        cursor.execute("SELECT * FROM suppliers WHERE supplier_id = ?", (supplier_id,))
+        existing = cursor.fetchone()
 
-    if existing:
-        # Editing: write audit log for changed fields
-        changes = []
-        if existing["name"] != name:
-            changes.append(("name", existing["name"], name))
-        if existing["account_no"] != account_no:
-            changes.append(("account_no", mask_account(existing["account_no"]), mask_account(account_no)))
-        if existing["ifsc"] != ifsc:
-            changes.append(("ifsc", existing["ifsc"], ifsc))
-        if (existing["upi_id"] or "") != upi_id:
-            changes.append(("upi_id", mask_upi(existing["upi_id"] or ""), mask_upi(upi_id)))
+        if existing:
+            # One audit entry for each changed detail. record() masks the bank details.
+            new_values = {"name": name, "account_no": account_no, "ifsc": ifsc, "upi_id": upi_id}
+            for field, new in new_values.items():
+                old = existing[field] or ""
+                if old != new:
+                    record(conn, "supplier_change", actor=user, supplier_id=supplier_id, field=field,
+                           old_value=old, new_value=new)
 
-        for field, old, new in changes:
+            # Update supplier
             cursor.execute(
                 """
-                INSERT INTO supplier_changes (changed_at, supplier_id, field, old_masked, new_masked, changed_by)
-                VALUES (?, ?, ?, ?, ?, ?)
+                UPDATE suppliers
+                SET name = ?, account_no = ?, ifsc = ?, upi_id = ?
+                WHERE supplier_id = ?
                 """,
-                (datetime.utcnow().isoformat(), supplier_id, field, old, new, user),
+                (name, account_no, ifsc, upi_id or None, supplier_id),
             )
+        else:
+            # Adding new supplier
+            cursor.execute(
+                """
+                INSERT INTO suppliers (supplier_id, name, account_no, ifsc, upi_id, status)
+                VALUES (?, ?, ?, ?, ?, 'active')
+                """,
+                (supplier_id, name, account_no, ifsc, upi_id or None),
+            )
+            record(conn, "supplier_change", actor=user, supplier_id=supplier_id, field="created", new_value=name)
 
-        # Update supplier
-        cursor.execute(
-            """
-            UPDATE suppliers
-            SET name = ?, account_no = ?, ifsc = ?, upi_id = ?
-            WHERE supplier_id = ?
-            """,
-            (name, account_no, ifsc, upi_id or None, supplier_id),
-        )
-    else:
-        # Adding new supplier
-        cursor.execute(
-            """
-            INSERT INTO suppliers (supplier_id, name, account_no, ifsc, upi_id, status)
-            VALUES (?, ?, ?, ?, ?, 'active')
-            """,
-            (supplier_id, name, account_no, ifsc, upi_id or None),
-        )
+        conn.commit()
+    finally:
+        conn.close()
 
-        # Audit log for new supplier
-        cursor.execute(
-            """
-            INSERT INTO supplier_changes (changed_at, supplier_id, field, old_masked, new_masked, changed_by)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (datetime.utcnow().isoformat(), supplier_id, "created", "", f"New supplier: {name}", user),
-        )
-
-    conn.commit()
-    conn.close()
-
-    return jsonify({"success": True})
+    return jsonify({"success": True, "supplier_id": supplier_id})
 
 
 @app.route("/api/suppliers/audit", methods=["GET"])
@@ -524,68 +457,31 @@ def api_supplier_audit():
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT changed_at, supplier_id, field, old_masked, new_masked, changed_by
-        FROM supplier_changes
-        ORDER BY changed_at DESC
-        LIMIT 50
-        """
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        changes = [entry for entry in audit_entries(conn) if entry["event"] == "supplier_change"]
+    finally:
+        conn.close()
 
-    logs = [dict(row) for row in rows]
-    return jsonify(logs)
+    return jsonify([{
+        "changed_at": entry["at"],
+        "supplier_id": entry["supplier_id"],
+        "field": entry["field"],
+        "old_masked": entry["old_value"],
+        "new_masked": entry["new_value"],
+        "changed_by": entry["actor"],
+    } for entry in changes[:50]])
 
 
 @app.route("/api/audit-log", methods=["GET"])
 def api_get_audit_log():
-    """Get combined audit log from all sources."""
+    """Get every audit entry, the newest first, with its time in India."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Get invoice audit logs
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            SELECT invoice_id, invoice_no, action, performed_by, timestamp, details
-            FROM invoice_audit_log
-            ORDER BY timestamp DESC
-            LIMIT 100
-        """)
-        
-        logs = []
-        for row in cursor.fetchall():
-            log = dict(row)
-            if log.get("details"):
-                try:
-                    log["details"] = json.loads(log["details"])
-                except:
-                    pass
-            logs.append(log)
-        
-        return jsonify({
-            "success": True,
-            "logs": logs
-        })
-    
+        return jsonify({"success": True, "logs": audit_entries(conn)})
     finally:
         conn.close()
 
@@ -603,13 +499,17 @@ def api_get_invoices():
     try:
         cursor.execute("""
             SELECT invoice_id, supplier_name, invoice_no, amount, invoice_date, 
-                   decision, matched_order_id, payment_status, paid_at
+                   decision, matched_order_id, payment_status, paid_at, checks
             FROM invoices
             ORDER BY uploaded_at DESC
         """)
         
         rows = cursor.fetchall()
         invoices = [dict(row) for row in rows]
+        for invoice in invoices:
+            # The saved order may be only the closest one, so say whether it fits
+            invoice["order_matches"] = order_matches(invoice.pop("checks"))
+            invoice["supplier_name"], invoice["invoice_no"] = mask_text(invoice["supplier_name"]), mask_text(invoice["invoice_no"])
         
         return jsonify({
             "success": True,
@@ -631,76 +531,33 @@ def api_get_duplicate_metrics():
         from src.duplicate_tracker import get_duplicate_stats
         stats = get_duplicate_stats()
         
-        logger.info(f"Duplicate stats requested: {stats}")
-        
         return jsonify({
             "success": True,
             **stats
         })
     
     except Exception as e:
-        logger.error(f"Error getting duplicate metrics: {e}", exc_info=True)
+        logger.error("Error getting duplicate metrics: %s", type(e).__name__)
         return jsonify({
             "success": False,
-            "error": str(e),
+            "error": "The duplicates could not be counted.",
             "total_count": 0,
             "total_amount_blocked": 0
         }), 500
 
 
-@app.route("/test-api")
-def test_api_page():
-    """Test page for API endpoints."""
-    return send_from_directory(".", "test_api.html")
+
 @app.route("/api/invoices/audit", methods=["GET"])
 def api_invoice_audit():
-    """Get invoice action audit log (approve/discard actions)."""
+    """Get the audit entries that belong to an invoice, the newest first."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        # Create table if doesn't exist
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            SELECT id, invoice_id, invoice_no, action, performed_by, timestamp, details
-            FROM invoice_audit_log
-            ORDER BY timestamp DESC
-            LIMIT 100
-        """)
-        
-        rows = cursor.fetchall()
-        
-        logs = []
-        for row in rows:
-            log = dict(row)
-            # Parse JSON details if present
-            if log.get("details"):
-                try:
-                    log["details"] = json.loads(log["details"])
-                except:
-                    pass
-            logs.append(log)
-        
-        return jsonify({
-            "success": True,
-            "logs": logs
-        })
-    
+        logs = [entry for entry in audit_entries(conn) if entry["invoice_id"] is not None]
+        return jsonify({"success": True, "logs": logs})
     finally:
         conn.close()
 
@@ -741,6 +598,33 @@ def api_get_orders():
     return jsonify({"success": True, "orders": orders})
 
 
+def read_order(data):
+    """The sent order details as (values, None), or (None, what is wrong with them)."""
+    supplier_id, item = text_of(data, "supplier_id"), text_of(data, "item")
+    if not supplier_id:
+        return None, "Choose a supplier."
+    if not item:
+        return None, "Enter the item."
+    try:
+        qty, unit_price = float(data.get("qty")), float(data.get("unit_price"))
+    except (TypeError, ValueError):
+        return None, "The quantity and the price must be numbers."
+    if not (math.isfinite(qty) and qty > 0 and qty == int(qty)):
+        return None, "The quantity must be a whole number above zero."
+    if not (math.isfinite(unit_price) and unit_price > 0 and math.isfinite(qty * unit_price)):
+        return None, "The price must be above zero."
+    total = round(qty * unit_price, 2)
+    if total <= 0:
+        return None, "The order total must be above zero."
+    try:
+        order_date, due_date = date.fromisoformat(text_of(data, "order_date")), date.fromisoformat(text_of(data, "due_date"))
+    except ValueError:
+        return None, "Enter both dates."
+    if order_date > due_date:
+        return None, "Order date cannot be after due date"
+    return (supplier_id, item, int(qty), unit_price, total, order_date.isoformat(), due_date.isoformat()), None
+
+
 @app.route("/api/orders", methods=["POST"])
 def api_add_order():
     """Add a new purchase order."""
@@ -748,59 +632,35 @@ def api_add_order():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    order_id = data.get("order_id", "").strip()
-    supplier_id = data.get("supplier_id", "").strip()
-    item = data.get("item", "").strip()
-    qty = data.get("qty")
-    unit_price = data.get("unit_price")
-    order_date = data.get("order_date", "").strip()
-    due_date = data.get("due_date", "").strip()
-
-    if not all([order_id, supplier_id, item, qty, unit_price, order_date, due_date]):
-        return jsonify({"error": "All fields required"}), 400
-
-    try:
-        qty = int(qty)
-        unit_price = float(unit_price)
-        
-        if qty <= 0:
-            return jsonify({"error": "Quantity must be greater than 0"}), 400
-        if unit_price <= 0:
-            return jsonify({"error": "Unit price must be greater than 0"}), 400
-        
-        total = qty * unit_price
-    except ValueError:
-        return jsonify({"error": "Invalid quantity or price"}), 400
-
-    # Validate dates
-    try:
-        order_dt = datetime.fromisoformat(order_date)
-        due_dt = datetime.fromisoformat(due_date)
-        
-        if order_dt > due_dt:
-            return jsonify({"error": "Order date cannot be after due date"}), 400
-    except ValueError:
-        return jsonify({"error": "Invalid date format"}), 400
+    data = posted()
+    values, problem = read_order(data)
+    if problem:
+        return jsonify({"error": problem}), 400
+    supplier_id, item, qty, unit_price, total, order_date, due_date = values
+    order_id = text_of(data, "order_id")
 
     conn = get_connection()
     cursor = conn.cursor()
+    try:
+        order_id = order_id or next_number(conn, "orders", "order_id", "PO-")
+        # Check if order_id already exists
+        cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
+        if cursor.fetchone():
+            return jsonify({"error": "Order ID already exists"}), 400
+        if not supplier_on_file(conn, supplier_id):
+            return jsonify({"error": UNKNOWN_SUPPLIER}), 400
 
-    # Check if order_id already exists
-    cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
-    if cursor.fetchone():
+        cursor.execute(
+            """
+            INSERT INTO orders (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date),
+        )
+        record(conn, "order_change", actor=user, order_id=order_id, supplier_id=supplier_id, field="created", amount=total)
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Order ID already exists"}), 400
-
-    cursor.execute(
-        """
-        INSERT INTO orders (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (order_id, supplier_id, item, qty, unit_price, total, order_date, due_date),
-    )
-    conn.commit()
-    conn.close()
 
     return jsonify({"success": True, "order_id": order_id, "total": total})
 
@@ -812,59 +672,35 @@ def api_edit_order(order_id):
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    supplier_id = data.get("supplier_id", "").strip()
-    item = data.get("item", "").strip()
-    qty = data.get("qty")
-    unit_price = data.get("unit_price")
-    order_date = data.get("order_date", "").strip()
-    due_date = data.get("due_date", "").strip()
-
-    if not all([supplier_id, item, qty, unit_price, order_date, due_date]):
-        return jsonify({"error": "All fields required"}), 400
-
-    try:
-        qty = int(qty)
-        unit_price = float(unit_price)
-        
-        if qty <= 0:
-            return jsonify({"error": "Quantity must be greater than 0"}), 400
-        if unit_price <= 0:
-            return jsonify({"error": "Unit price must be greater than 0"}), 400
-        
-        total = qty * unit_price
-    except ValueError:
-        return jsonify({"error": "Invalid quantity or price"}), 400
-
-    # Validate dates
-    try:
-        order_dt = datetime.fromisoformat(order_date)
-        due_dt = datetime.fromisoformat(due_date)
-        
-        if order_dt > due_dt:
-            return jsonify({"error": "Order date cannot be after due date"}), 400
-    except ValueError:
-        return jsonify({"error": "Invalid date format"}), 400
+    values, problem = read_order(posted())
+    if problem:
+        return jsonify({"error": problem}), 400
+    supplier_id, item, qty, unit_price, total, order_date, due_date = values
 
     conn = get_connection()
     cursor = conn.cursor()
+    try:
+        # Check if order exists
+        cursor.execute("SELECT total FROM orders WHERE order_id = ?", (order_id,))
+        before = cursor.fetchone()
+        if not before:
+            return jsonify({"error": "Order not found"}), 404
+        if not supplier_on_file(conn, supplier_id):
+            return jsonify({"error": UNKNOWN_SUPPLIER}), 400
 
-    # Check if order exists
-    cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
-    if not cursor.fetchone():
+        cursor.execute(
+            """
+            UPDATE orders
+            SET supplier_id = ?, item = ?, qty = ?, unit_price = ?, total = ?, order_date = ?, due_date = ?
+            WHERE order_id = ?
+            """,
+            (supplier_id, item, qty, unit_price, total, order_date, due_date, order_id),
+        )
+        record(conn, "order_change", actor=user, order_id=order_id, supplier_id=supplier_id, field="changed",
+               amount=total, earlier_amount=before["total"])
+        conn.commit()
+    finally:
         conn.close()
-        return jsonify({"error": "Order not found"}), 404
-
-    cursor.execute(
-        """
-        UPDATE orders
-        SET supplier_id = ?, item = ?, qty = ?, unit_price = ?, total = ?, order_date = ?, due_date = ?
-        WHERE order_id = ?
-        """,
-        (supplier_id, item, qty, unit_price, total, order_date, due_date, order_id),
-    )
-    conn.commit()
-    conn.close()
 
     return jsonify({"success": True, "order_id": order_id, "total": total})
 
@@ -872,46 +708,38 @@ def api_edit_order(order_id):
 @app.route("/api/orders/match", methods=["POST"])
 def api_match_invoice_to_order():
     """
-    Match invoice details against existing orders.
-    Used when uploading an invoice to find corresponding purchase orders.
+    Show which purchase order would be chosen for these invoice details.
+    It uses the same function as an upload, and saves nothing.
     """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    from src.order_matcher import find_matching_orders
+    from src.order_matcher import choose_order
+    from src.supplier_matcher import find_matching_suppliers
 
-    data = request.json
-    supplier_name = data.get("supplier_name", "").strip()
-    invoice_amount = data.get("invoice_amount")
-    invoice_date = data.get("invoice_date", "").strip()
-    item_description = data.get("item_description", "").strip() or None
-    supplier_id = data.get("supplier_id", "").strip() or None
-    threshold = data.get("threshold", 0.6)
+    data = posted()
+    supplier_name, invoice_date = text_of(data, "supplier_name"), text_of(data, "invoice_date")
+    invoice_amount, supplier_id = data.get("invoice_amount"), text_of(data, "supplier_id") or None
 
     if not all([supplier_name, invoice_amount, invoice_date]):
         return jsonify({"error": "supplier_name, invoice_amount, and invoice_date are required"}), 400
 
     try:
         invoice_amount = float(invoice_amount)
-        threshold = float(threshold)
+        if not math.isfinite(invoice_amount):
+            raise ValueError
     except (ValueError, TypeError):
-        return jsonify({"error": "Invalid amount or threshold"}), 400
+        return jsonify({"error": "Invalid amount"}), 400
 
-    # Find matching orders
-    matches = find_matching_orders(
-        supplier_name=supplier_name,
-        invoice_amount=invoice_amount,
-        invoice_date=invoice_date,
-        item_description=item_description,
-        supplier_id=supplier_id,
-        threshold=threshold
-    )
+    if not supplier_id:
+        suppliers = find_matching_suppliers(supplier_name)
+        supplier_id = suppliers[0]["supplier_id"] if suppliers else None
 
+    # One order or none. "fits" and "already_billed" say how good the choice is.
     return jsonify({
         "success": True,
-        "matches": matches,
-        "count": len(matches)
+        "order": choose_order(supplier_id, invoice_amount, invoice_date)
     })
 
 
@@ -937,7 +765,8 @@ def api_get_order_invoices(order_id):
         """, (order_id,))
         
         rows = cursor.fetchall()
-        invoices = [dict(row) for row in rows]
+        invoices = [{**dict(row), "supplier_name": mask_text(row["supplier_name"]), "invoice_no": mask_text(row["invoice_no"])}
+                    for row in rows]
         
         return jsonify({
             "success": True,
@@ -950,209 +779,52 @@ def api_get_order_invoices(order_id):
         conn.close()
 
 
+def answer_after_password(invoice_id, action, what):
+    """
+    Approve or reject a bill: check the login and the password, then do the action.
+    The password is checked first, because it is slow and nobody else should wait for it.
+    """
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Not logged in"}), 401
+
+    password = posted().get("password")
+    if not password or not isinstance(password, str):
+        return jsonify({"error": f"Password required to {what} invoice"}), 400
+
+    conn = get_connection()
+    try:
+        on_file = conn.execute("SELECT invoice_id FROM invoices WHERE invoice_id = ?", (invoice_id,)).fetchone()
+        if not password_is_right(conn, user, password, invoice_id=on_file["invoice_id"] if on_file else None):
+            return jsonify({"error": "Incorrect password"}), 401
+    finally:
+        conn.close()
+
+    result = action(invoice_id, user)
+    status = result.pop("status")
+    return jsonify({"success": status == 200, "invoice_id": invoice_id, **result}), status
+
+
 @app.route("/api/invoices/<int:invoice_id>/confirm-flagged", methods=["POST"])
 def api_confirm_flagged_invoice(invoice_id):
     """
-    Confirm a flagged/held invoice and mark it as autopaid.
-    Moves it from Flagged to Done section.
+    Approve a held invoice. It is paid in test mode and moves to Done.
     Requires password re-entry for security.
     """
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    # Get password from request body
-    data = request.get_json()
-    password = data.get("password", "") if data else ""
-    
-    if not password:
-        return jsonify({"error": "Password required to approve invoice"}), 400
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Verify password
-        cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-        user_row = cursor.fetchone()
-        
-        if not user_row or not verify_password(password, user_row["password_hash"]):
-            logger.warning(f"Failed password verification for invoice approval by {user}")
-            return jsonify({"error": "Incorrect password"}), 401
-        
-        # Check if invoice exists and is flagged/held
-        cursor.execute("""
-            SELECT decision, supplier_name, invoice_no, amount
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return jsonify({"error": "Invoice not found"}), 404
-        
-        invoice = dict(row)
-        
-        if invoice["decision"] not in ["flagged", "waiting_for_review"]:
-            return jsonify({"error": "Invoice is not flagged or held"}), 400
-        
-        # Update to autopaid
-        cursor.execute("""
-            UPDATE invoices
-            SET decision = 'autopaid',
-                decided_by = 'manual_confirmation',
-                reason = 'Manually confirmed by owner after review',
-                decided_at = ?,
-                payment_status = 'completed',
-                paid_at = ?
-            WHERE invoice_id = ?
-        """, (datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), invoice_id))
-        
-        # Log the action to audit trail
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            INSERT INTO invoice_audit_log (invoice_id, invoice_no, action, performed_by, timestamp, details)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            invoice_id,
-            invoice["invoice_no"],
-            "approve",
-            user,
-            datetime.utcnow().isoformat(),
-            json.dumps({
-                "supplier": invoice["supplier_name"],
-                "amount": invoice["amount"],
-                "previous_decision": invoice["decision"]
-            })
-        ))
-        
-        conn.commit()
-        
-        logger.info(f"Invoice {invoice_id} ({invoice['invoice_no']}) approved by {user} - moved to Done")
-        
-        return jsonify({
-            "success": True,
-            "invoice_id": invoice_id,
-            "message": "Invoice confirmed and moved to Done"
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to confirm invoice {invoice_id}: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return answer_after_password(invoice_id, approve_invoice, "approve")
 
 
-@app.route("/api/invoices/<int:invoice_id>/discard", methods=["DELETE"])
-def api_discard_invoice(invoice_id):
+@app.route("/api/invoices/<int:invoice_id>/reject", methods=["POST"])
+def api_reject_invoice(invoice_id):
     """
-    Discard (delete) an invoice permanently.
-    Used for rejecting flagged invoices that shouldn't be processed.
+    Reject a held invoice. The record and its file stay.
     Requires password re-entry for security.
     """
-    user = get_current_user()
-    if not user:
-        return jsonify({"error": "Not logged in"}), 401
-
-    # Get password from request body (DELETE can have body)
-    data = request.get_json()
-    password = data.get("password", "") if data else ""
-    
-    if not password:
-        return jsonify({"error": "Password required to discard invoice"}), 400
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Verify password
-        cursor.execute("SELECT password_hash FROM users WHERE email = ?", (user,))
-        user_row = cursor.fetchone()
-        
-        if not user_row or not verify_password(password, user_row["password_hash"]):
-            logger.warning(f"Failed password verification for invoice discard by {user}")
-            return jsonify({"error": "Incorrect password"}), 401
-        
-        # Check if invoice exists
-        cursor.execute("""
-            SELECT invoice_id, supplier_name, invoice_no, amount, decision
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return jsonify({"error": "Invoice not found"}), 404
-        
-        invoice = dict(row)
-        
-        # Log the action to audit trail before deletion
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS invoice_audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                invoice_id INTEGER NOT NULL,
-                invoice_no TEXT,
-                action TEXT NOT NULL,
-                performed_by TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        cursor.execute("""
-            INSERT INTO invoice_audit_log (invoice_id, invoice_no, action, performed_by, timestamp, details)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            invoice_id,
-            invoice["invoice_no"],
-            "discard",
-            user,
-            datetime.utcnow().isoformat(),
-            json.dumps({
-                "supplier": invoice["supplier_name"],
-                "amount": invoice["amount"],
-                "decision": invoice["decision"]
-            })
-        ))
-        
-        # Delete the invoice
-        cursor.execute("DELETE FROM invoices WHERE invoice_id = ?", (invoice_id,))
-        conn.commit()
-        
-        logger.info(f"Invoice {invoice_id} ({invoice['invoice_no']}) discarded by {user}")
-        
-        return jsonify({
-            "success": True,
-            "invoice_id": invoice_id,
-            "message": "Invoice discarded successfully"
-        })
-    
-    except Exception as e:
-        logger.error(f"Failed to discard invoice {invoice_id}: {e}")
-        conn.rollback()
-        return jsonify({"error": str(e)}), 500
-    
-    finally:
-        conn.close()
+    return answer_after_password(invoice_id, reject_invoice, "reject")
 
 
 # ============================================================
-# Routes: Chat (placeholder until Module 1)
+# Routes: Chat
 # ============================================================
 
 @app.route("/chat")
@@ -1170,8 +842,7 @@ def api_chat():
     if not user:
         return jsonify({"error": "Not logged in"}), 401
 
-    data = request.json
-    message = data.get("message", "").strip()
+    message = text_of(posted(), "message")
     
     if not message:
         return jsonify({"error": "Message cannot be empty"}), 400
@@ -1184,97 +855,34 @@ def api_chat():
     if not user_data:
         return jsonify({"error": "User not found"}), 404
     
-    # Build system instruction with language preference
-    language_map = {"en": "English", "hi": "Hindi", "mr": "Marathi"}
-    language = language_map.get(user_data["language"], "English")
-    
     system_instruction = (
-        f"You are MunimAI, a specialized payment assistant for {user_data['name']}, owner of Gupta General Stores. "
-        f"\n\nYou help ONLY with:\n"
-        f"- Payment policies and rules (budgets, limits, approval processes)\n"
-        f"- Supplier invoices and purchase orders\n"
-        f"- Duplicate detection and verification\n"
-        f"- Auto-pay eligibility and conditions\n"
-        f"- Weekly budgets and spending limits\n"
-        f"\nIf asked about ANYTHING ELSE (weather, news, general knowledge, sports, entertainment, etc.), "
-        f"politely say: 'I specialize in payment management. Please ask about invoices, suppliers, budgets, or payment rules.'\n"
-        f"\nBe helpful and detailed when answering payment-related questions. Reply in {language}."
+        f"You are MunimAI, the payment assistant of {user_data['name']}, who owns Gupta General Stores. "
+        "You help only with supplier bills, purchase orders, suppliers, the weekly budget and the payment rules. "
+        "For any other topic, say that you can only help with these."
     )
     
-    # Check if question is about payment policy - add context if needed
-    policy_keywords = ["rule", "policy", "PAY-", "AUTO-"]
-    is_policy_question = any(keyword.lower() in message.lower() for keyword in policy_keywords)
-    
-    if is_policy_question and policy_rules:
-        try:
-            # Search for relevant rules
-            results = search_policy(message, policy_rules, top_k=3, use_fake=False)
-            
-            if results:
-                policy_context = "\n\n**Payment Policy Rules:**\n\n"
-                for rule_id, text, score in results:
-                    policy_context += f"### {rule_id}\n{text}\n\n"
-                
-                system_instruction += policy_context
-                system_instruction += (
-                    f"\nWhen answering, cite the specific rule IDs (e.g., 'According to PAY-004...') "
-                    f"if they are relevant to the question."
-                )
-        except Exception as e:
-            logger.error("Policy search failed: %s", e)
-    
-    # Use agent (includes guard + tool access)
-    import time
+    # The guard runs first. The assistant can only read: it has no function that pays or changes anything.
     from src.agent import answer
-    
     start_time = time.time()
-    
-    try:
-        result = answer(
-            message=message,
-            asker=user,  # Authenticated user
-            system_instruction=system_instruction,
-            temperature=0.7,
-        )
-        
-        latency = round(time.time() - start_time, 2)
-        
-        # Extract which rules the AI actually cited in its response
-        import re
-        actually_cited = []
-        rule_pattern = r'\b(PAY-\d{3}|AUTO-\d{3})\b'
-        matches = re.findall(rule_pattern, result["reply"])
-        if matches:
-            actually_cited = sorted(set(matches))
-        
-        return jsonify({
-            "reply": result["reply"],
-            "tokens": result.get("tokens", 0),
-            "seconds": latency,
-            "cited_rules": actually_cited if actually_cited else None,
-            "ai_calls": result.get("ai_calls", 0),
-            "tool_calls": result.get("tool_calls", 0),
-        })
-    
-    except Exception as e:
-        latency = round(time.time() - start_time, 2)
-        
-        # Log the full error for debugging
-        logger.error(f"Chat error: {type(e).__name__}: {str(e)}", exc_info=True)
-        
-        # Return user-friendly error
-        error_msg = str(e) if any(word in str(e).lower() for word in ["unavailable", "service", "quota"]) else "AI service error. Please try again."
-        
-        return jsonify({
-            "reply": error_msg,
-            "tokens": 0,
-            "seconds": latency,
-        })
+    result = answer(message=message, asker=user, system_instruction=system_instruction)
+    return jsonify({
+        "reply": result["reply"],
+        "tokens": result["tokens"],
+        "seconds": round(time.time() - start_time, 2),
+        "cited_rules": result["cited_rules"] or None,
+        "ai_calls": result["ai_calls"],
+        "tool_calls": result["tool_calls"],
+    })
 
 
 @app.route("/api/chat-upload-invoice", methods=["POST"])
 def api_chat_upload_invoice():
-    """Handle invoice upload from chat interface."""
+    """
+    Handle invoice upload from chat interface.
+    
+    The file and a record are kept whatever goes wrong with the reading. The reply
+    never contains the free text on the bill (notes) or the text of an error.
+    """
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not logged in"}), 401
@@ -1306,149 +914,22 @@ def api_chat_upload_invoice():
     uploads_dir = Path("uploads")
     uploads_dir.mkdir(exist_ok=True)
     
-    # Generate unique filename with timestamp
+    # Generate unique filename. The random part keeps two uploads in the same second apart.
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    safe_filename = f"{timestamp}_{Path(file.filename).name}"
+    safe_filename = f"{timestamp}_{uuid4().hex[:8]}_{Path(file.filename).name}"
     file_path = uploads_dir / safe_filename
     
     try:
         file.save(str(file_path))
-        logger.info(f"Saved invoice file from chat: {file_path}")
-        
-        # Step 1: Extract invoice data
-        result = read_invoice(str(file_path))
-        
-        if not result["success"]:
-            # Clean up file on failure
-            file_path.unlink(missing_ok=True)
-            error_msg = "; ".join(result.get("errors", ["Unknown error"]))
-            return jsonify({
-                "error": error_msg,
-                "success": False
-            }), 400
-        
+
+        # Step 1: Read the invoice. A record is saved even if the reading failed.
+        result = read_invoice(str(file_path), uploaded_by=user)
         invoice_id = result["invoice_id"]
-        invoice_data = result["data"]
+        invoice_data = result["data"] or {}
         
         # Step 2: Auto-match supplier (EXACT MATCH ONLY - no fuzzy matching)
-        matching_suppliers = find_matching_suppliers(invoice_data["supplier_name"], threshold=1.0)
-        supplier_id = matching_suppliers[0]["supplier_id"] if matching_suppliers and matching_suppliers[0]["similarity"] >= 1.0 else None
-        
-        # Step 2.5: Auto-match with existing orders (STRICT MODE)
-        from src.order_matcher import find_matching_orders, link_invoice_to_order, check_duplicate_invoice
-        
-        matched_orders = []
-        matched_order_id = None
-        
-        # Check for duplicates EARLY - reject before processing
-        duplicate = None
-        if supplier_id and invoice_data.get("invoice_no") and invoice_data.get("amount"):
-            duplicate = check_duplicate_invoice(
-                supplier_id=supplier_id,
-                invoice_no=invoice_data["invoice_no"],
-                amount=float(invoice_data["amount"]),
-                invoice_date=invoice_data["invoice_date"]
-            )
-            
-            if duplicate:
-                # Log the duplicate detection for metrics
-                from src.duplicate_tracker import log_duplicate_detection
-                try:
-                    log_duplicate_detection(
-                        duplicate_invoice_id=invoice_id,
-                        duplicate_invoice_no=invoice_data["invoice_no"],
-                        original_invoice_id=duplicate.get("invoice_id"),
-                        original_invoice_no=duplicate.get("invoice_no"),
-                        supplier_id=supplier_id,
-                        supplier_name=supplier_name,
-                        amount=float(invoice_data["amount"]),
-                        match_reason=f"Duplicate of invoice {duplicate.get('invoice_no')} uploaded on {duplicate.get('uploaded_at', 'unknown')[:10]}"
-                    )
-                    logger.info(f"Logged duplicate detection for invoice {invoice_id}")
-                except Exception as e:
-                    logger.error(f"Failed to log duplicate detection: {e}")
-                
-                # Delete the newly saved invoice
-                conn = get_connection()
-                cursor = conn.cursor()
-                try:
-                    cursor.execute("DELETE FROM invoices WHERE invoice_id = ?", (invoice_id,))
-                    conn.commit()
-                    logger.warning(f"Duplicate detected - deleted invoice {invoice_id}")
-                finally:
-                    conn.close()
-                
-                # Clean up file
-                try:
-                    file_path.unlink(missing_ok=True)
-                except:
-                    pass
-                
-                # Return duplicate error
-                duplicate_message = f"""⚠️ **Duplicate Invoice Detected!**
-
-I see this invoice has already been uploaded before:
-
-📄 **Invoice:** {duplicate['invoice_no']}
-👤 **Supplier:** {duplicate['supplier_name']}
-💰 **Amount:** ₹{duplicate['amount']:,.2f}
-📅 **Previously uploaded:** {duplicate['uploaded_at'][:10]}
-📊 **Status:** {duplicate['decision']}
-
-Cannot process duplicate invoices."""
-                
-                return jsonify({
-                    "success": False,
-                    "is_duplicate": True,
-                    "description": duplicate_message,
-                    "duplicate_info": duplicate,
-                    "error": "Duplicate invoice"
-                }), 400
-        
-        if invoice_data.get("amount"):
-            # Use STRICT matching - must match supplier, amount, AND bank details
-            matched_orders = find_matching_orders(
-                supplier_name=invoice_data["supplier_name"],
-                invoice_amount=float(invoice_data["amount"]),
-                invoice_date=invoice_data["invoice_date"],
-                invoice_account=invoice_data.get("account_no"),
-                invoice_ifsc=invoice_data.get("ifsc"),
-                invoice_upi=invoice_data.get("upi_id"),
-                item_description=None,
-                supplier_id=supplier_id,
-                threshold=0.85,  # Higher threshold for strict matching
-                strict_mode=True  # Must match bank details
-            )
-            
-            # If we have a high-confidence match, link it
-            if matched_orders and matched_orders[0]["similarity"] >= 0.85:
-                matched_order_id = matched_orders[0]["order_id"]
-                link_invoice_to_order(invoice_id, matched_order_id)
-                logger.info(f"Auto-matched invoice {invoice_id} with order {matched_order_id} (similarity: {matched_orders[0]['similarity']})")
-        
-        # Get LLM to describe the invoice
-        from src.gemini_client import call_gemini_vision
-        
-        description_prompt = """You are analyzing an invoice image. Describe what you see in 2-3 sentences.
-Include:
-- What type of document it is
-- Key items or products mentioned
-- The supplier/vendor name
-- The total amount
-
-Keep it conversational and helpful."""
-        
-        try:
-            description_result = call_gemini_vision(
-                image_path=str(file_path),
-                prompt=description_prompt,
-                temperature=0.7,
-                timeout=10
-            )
-            invoice_description = description_result["reply"]
-        except Exception as e:
-            logger.error(f"Failed to get invoice description: {e}")
-            invoice_description = f"Invoice from {invoice_data['supplier_name']} for ₹{invoice_data['amount']}"
+        matching_suppliers = find_matching_suppliers(invoice_data.get("supplier_name"), threshold=1.0)
+        supplier_id = matching_suppliers[0]["supplier_id"] if matching_suppliers else None
         
         # Step 3: Auto-confirm invoice (since it's from chat)
         conn = get_connection()
@@ -1458,13 +939,11 @@ Keep it conversational and helpful."""
             cursor.execute("""
                 UPDATE invoices
                 SET supplier_id = ?,
-                    matched_order_id = ?,
                     owner_confirmed = 1,
                     confirmed_at = ?
                 WHERE invoice_id = ?
             """, (
                 supplier_id,
-                matched_order_id,
                 datetime.utcnow().isoformat(),
                 invoice_id
             ))
@@ -1475,64 +954,56 @@ Keep it conversational and helpful."""
         finally:
             conn.close()
         
-        # Step 4: Process payment decision
+        # Step 4: Choose the order and decide. The engine decides, and saves both.
         decision_result = process_confirmed_invoice(invoice_id)
         
-        if not decision_result["success"]:
-            logger.error(f"Payment processing failed: {decision_result.get('error')}")
-            # Still return success for extraction, but note the decision error
-            return jsonify({
-                "success": True,
-                "invoice_id": invoice_id,
-                "data": invoice_data,
-                "matched_orders": matched_orders[:3] if matched_orders else [],  # Top 3 matches
-                "matched_order_id": matched_order_id,
-                "decision": None,
-                "decision_error": decision_result.get("error"),
-                "message": "Invoice extracted but payment processing failed"
-            })
-        
-        # Step 5: Return complete result with LLM description
         response = {
             "success": True,
             "invoice_id": invoice_id,
-            "data": invoice_data,
-            "description": invoice_description,
-            "is_duplicate": duplicate is not None,
-            "duplicate_info": {
-                "invoice_id": duplicate["invoice_id"],
-                "invoice_no": duplicate["invoice_no"],
-                "uploaded_at": duplicate["uploaded_at"],
-                "decision": duplicate["decision"]
-            } if duplicate else None,
-            "matched_orders": matched_orders[:3] if matched_orders else [],  # Top 3 matches
-            "matched_order_id": matched_order_id,
+            "data": {**{field: invoice_data.get(field) for field in ("invoice_date", "amount", "language", "confidence")},
+                     **{field: mask_text(invoice_data.get(field)) for field in ("supplier_name", "invoice_no")}},
+            "matched_order_id": decision_result["matched_order_id"],
             "decision": decision_result["decision"],
             "decided_by": decision_result["decided_by"],
             "reason": decision_result["reason"],
-            "matched_supplier": matching_suppliers[0] if matching_suppliers else None,
+            "matched_supplier": {field: matching_suppliers[0][field] for field in ("supplier_id", "name")} if matching_suppliers else None,
+            "problem": result["problem"],
             "message": "Invoice processed successfully"
         }
         
-        # Add approval links if waiting_for_review
-        if decision_result["decision"] == "waiting_for_review" and decision_result.get("approval_links"):
-            response["approval_links"] = decision_result["approval_links"]
+        # A sentence for the owner. The chat page shows "message" if there is a "problem".
+        explanation = decision_result["explanation"]
+        first = decision_result["earlier_invoice_id"]
+        if decision_result["decision"] == "blocked":
+            response["is_duplicate"] = True
+            response["message"] = (
+                f"This bill is a duplicate of {f'invoice #{first}' if first else 'an earlier payment'}. "
+                f"It is saved as invoice #{invoice_id} and Blocked. It will not be paid."
+            )
+        elif result["problem"]:
+            response["message"] = (
+                f"{result['problem']} The file is saved as invoice #{invoice_id}, waiting for your review."
+            )
+        elif not decision_result["success"]:
+            logger.error(f"No decision was made for invoice {invoice_id}")
+            response["problem"] = decision_result["error"]
+            response["message"] = f"The file is saved as invoice #{invoice_id}, but no decision could be made."
+        elif explanation != decision_result["reason"]:
+            response["problem"] = response["message"] = explanation
         
+        # The same view of the bill as on every page
+        response["bill"] = saved_bill(invoice_id)
         return jsonify(response)
         
     except Exception as e:
-        # Clean up file on error
-        file_path.unlink(missing_ok=True)
-        logger.error(f"Invoice upload from chat failed: {e}", exc_info=True)
+        # The file is kept. Only the type of the error is logged, because its text may
+        # contain something from the invoice.
+        logger.error(f"Invoice upload from chat failed: {type(e).__name__}")
         return jsonify({
-            "error": f"Failed to process invoice: {str(e)}",
+            "error": "The invoice could not be processed. The file is kept.",
             "success": False
         }), 500
 
-
-# ============================================================
-# Routes: Approval Links (Module 5)
-# ============================================================
 
 # ============================================================
 # Routes: Invoice Upload (Phase 1)
@@ -1540,78 +1011,73 @@ Keep it conversational and helpful."""
 
 @app.route("/invoices")
 def invoices_page():
-    """Display invoices list."""
+    """All bills, newest first, with a tab for each status."""
     user = get_current_user()
     if not user:
         return redirect(url_for("login_page"))
     
-    from src.invoices_list import (
-        get_all_invoices,
-        get_pending_invoices,
-        get_held_invoices_from_upload,
-        get_paid_invoices,
-        get_blocked_invoices_from_upload,
-        get_flagged_invoices,
-        get_invoice_stats
-    )
-    
-    # Get all invoice lists
-    invoices = get_all_invoices(limit=100)
-    pending = get_pending_invoices()
-    held = get_held_invoices_from_upload()
-    paid = get_paid_invoices()
-    blocked = get_blocked_invoices_from_upload()
-    flagged = get_flagged_invoices()
-    stats = get_invoice_stats()
-    
-    return render_template("invoices.html",
-                         invoices=invoices,
-                         pending=pending,
-                         held=held,
-                         paid=paid,
-                         blocked=blocked,
-                         flagged=flagged,
-                         stats=stats)
-
-
-@app.route("/invoice/<int:invoice_id>")
-def invoice_detail_page(invoice_id):
-    """Display invoice detail page."""
-    user = get_current_user()
-    if not user:
-        return redirect(url_for("login_page"))
-    
-    # Get invoice details
     conn = get_connection()
-    cursor = conn.cursor()
-    
     try:
-        cursor.execute("""
-            SELECT *
-            FROM invoices
-            WHERE invoice_id = ?
-        """, (invoice_id,))
-        
-        row = cursor.fetchone()
-        
-        if not row:
-            return "Invoice not found", 404
-        
-        invoice = dict(row)
-        return render_template("invoice_detail.html", invoice=invoice)
-        
+        bills, counts = latest_bills(conn, BILLS_ON_A_PAGE), bill_counts(conn)
+    finally:
+        conn.close()
+    
+    tabs = [("all", "All"), ("paid", "Paid"), ("waiting", "Waiting"), ("blocked", "Blocked"), ("rejected", "Rejected")]
+    return render_template("invoices.html", bills=bills, counts=counts, tabs=tabs)
+
+
+def saved_bill(invoice_id):
+    """What may be shown for one bill, or None if there is no such bill."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM invoices WHERE invoice_id = ?", (invoice_id,)).fetchone()
+        return bill_view(conn, dict(row)) if row else None
     finally:
         conn.close()
 
 
+def bill_page(template, invoice_id):
+    """One bill on a page, or on a part of a page."""
+    if not get_current_user():
+        return redirect(url_for("login_page"))
+    bill = saved_bill(invoice_id)
+    return render_template(template, bill=bill) if bill else ("Invoice not found", 404)
+
+
+@app.route("/upload-invoice")
+def upload_invoice_page():
+    """Pick a file. The page then shows what was read, the seven checks and the decision."""
+    if not get_current_user():
+        return redirect(url_for("login_page"))
+    return render_template("upload_invoice.html")
+
+
+@app.route("/invoice/<int:invoice_id>")
+def invoice_detail_page(invoice_id):
+    """One bill with its checks, its order and the buttons for the owner."""
+    return bill_page("invoice_detail.html", invoice_id)
+
+
+@app.route("/invoice/<int:invoice_id>/result")
+def invoice_result_part(invoice_id):
+    """The same bill without the frame of the page, for the upload page."""
+    return bill_page("_result.html", invoice_id)
+
+
+@app.route("/invoice/<int:invoice_id>/failed-checks")
+def invoice_failed_checks_part(invoice_id):
+    """The failed checks of a bill, for the approve box."""
+    return bill_page("_failed_checks.html", invoice_id)
+
+
 @app.route("/invoice-result")
 def invoice_result_page():
-    """Display invoice processing result."""
+    """The old address of the upload page, which now shows the result too."""
     user = get_current_user()
     if not user:
         return redirect(url_for("login_page"))
     
-    return render_template("invoice_result.html")
+    return render_template("upload_invoice.html")
 
 
 # ============================================================
@@ -1624,51 +1090,21 @@ def dashboard():
     if not user:
         return redirect(url_for("login_page"))
     
-    from datetime import datetime
     from zoneinfo import ZoneInfo
-    from src.dashboard import (
-        weekly_summary,
-        get_this_week_payments,
-        get_held_invoices,
-        get_blocked_invoices,
-        get_recent_payments,
-        log_line
-    )
+    from src.dashboard import weekly_summary
     
-    # Get current time in IST
-    ist = ZoneInfo("Asia/Kolkata")
-    today = datetime.now(ist)
-    
-    # Get data for dashboard
-    this_week_payments = get_this_week_payments(today)
-    held_invoices = get_held_invoices()
-    blocked_invoices = get_blocked_invoices()
-    
-    # Get recent activity (last 10 decisions)
-    recent_activity = get_recent_payments(limit=10)
-    
-    # Get shop config
+    today = datetime.now(ZoneInfo("Asia/Kolkata"))
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM shop LIMIT 1")
-    config_row = cursor.fetchone()
-    conn.close()
+    try:
+        config = conn.execute("SELECT * FROM shop LIMIT 1").fetchone()
+        week = week_total(conn, today)  # the same total as the engine uses
+        bills, counts = latest_bills(conn, 8), bill_counts(conn)
+    finally:
+        conn.close()
     
-    config = dict(config_row) if config_row else {"weekly_budget": 10000.0}
-    
-    # Calculate weekly summary
-    summary = weekly_summary(this_week_payments, held_invoices, config, today)
-    
-    # Get recent payments for log
-    recent = get_recent_payments(limit=20)
-    log_lines = [log_line(r) for r in recent]
-    
-    return render_template("dashboard.html",
-                         summary=summary,
-                         held=held_invoices,
-                         blocked=blocked_invoices,
-                         log_lines=log_lines,
-                         recent_activity=recent_activity)
+    # Every number on this page comes from the database
+    summary = weekly_summary(week["payments"], week["held"], dict(config) if config else {}, today)
+    return render_template("dashboard.html", summary=summary, bills=bills, counts=counts)
 
 
 @app.route("/api/dashboard/export")
@@ -1691,7 +1127,6 @@ def api_export_dashboard():
     # Get dashboard data
     from src.dashboard import (
         weekly_summary,
-        get_this_week_payments,
         get_held_invoices,
         get_blocked_invoices,
         get_recent_payments
@@ -1700,7 +1135,6 @@ def api_export_dashboard():
     ist = ZoneInfo("Asia/Kolkata")
     today = datetime.now(ist)
     
-    this_week_payments = get_this_week_payments(today)
     held_invoices = get_held_invoices()
     blocked_invoices = get_blocked_invoices()
     recent_activity = get_recent_payments(limit=50)
@@ -1709,20 +1143,39 @@ def api_export_dashboard():
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM shop LIMIT 1")
     config_row = cursor.fetchone()
+    week = week_total(conn, today)  # the same total as the engine uses
     conn.close()
     
-    config = dict(config_row) if config_row else {"weekly_budget": 10000.0}
-    summary = weekly_summary(this_week_payments, held_invoices, config, today)
+    config = dict(config_row) if config_row else {}
+    summary = weekly_summary(week["payments"], week["held"], config, today)
     
     # Export based on format
     if export_format == "csv":
-        return export_csv(summary, this_week_payments, held_invoices, recent_activity)
+        return export_csv(summary, week["payments"], held_invoices, recent_activity)
     elif export_format == "excel":
-        return export_excel(summary, this_week_payments, held_invoices, recent_activity)
+        return export_excel(summary, week["payments"], held_invoices, recent_activity)
     elif export_format == "pdf":
-        return export_pdf(summary, this_week_payments, held_invoices, recent_activity, include_charts)
+        return export_pdf(summary, week["payments"], held_invoices, recent_activity, include_charts)
     else:
         return jsonify({"error": "Invalid format"}), 400
+
+
+def for_export(value):
+    """
+    A value for an export: bank details masked, and never a formula. A spreadsheet runs a
+    text that starts with =, +, - or @, so such a text gets an apostrophe in front.
+    """
+    text = mask_text(shown(value))
+    return "'" + text if text.lstrip()[:1] in ("=", "+", "-", "@") else text
+
+
+def decision_line(row):
+    """One saved decision as a sentence for an export, without emojis and the rupee sign."""
+    from src.dashboard import log_line
+    line = log_line({**row, "supplier_name": mask_text(row.get("supplier_name")), "invoice_no": mask_text(row.get("invoice_no"))})
+    for sign in ("✅", "⏸️", "🚫", "🚩", "⚠️"):
+        line = line.replace(sign, "")
+    return line.replace("₹", "Rs ").strip()
 
 
 def export_csv(summary, payments, held, recent_activity):
@@ -1730,7 +1183,6 @@ def export_csv(summary, payments, held, recent_activity):
     import csv
     import io
     from flask import Response
-    from src.dashboard import log_line
     
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1750,9 +1202,9 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Paid At", "Decision"])
     for p in payments:
         writer.writerow([
-            p.get("invoice_no", ""),
-            p.get("supplier_name", ""),
-            f"Rs {p.get('amount', 0):.2f}",
+            for_export(p.get("invoice_no")),
+            for_export(p.get("supplier_name")),
+            rupees(p.get("amount"), sign="Rs "),
             p.get("paid_at", "")[:19] if p.get("paid_at") else "",
             p.get("decision", "")
         ])
@@ -1763,9 +1215,9 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["Invoice No", "Supplier", "Amount", "Decision", "Reason", "Decided At"])
     for h in held:
         writer.writerow([
-            h.get("invoice_no", ""),
-            h.get("supplier_name", ""),
-            f"Rs {h.get('amount', 0):.2f}",
+            for_export(h.get("invoice_no")),
+            for_export(h.get("supplier_name")),
+            rupees(h.get("amount"), sign="Rs "),
             h.get("decision", ""),
             h.get("reason", ""),
             h.get("decided_at", "")[:19] if h.get("decided_at") else ""
@@ -1776,15 +1228,8 @@ def export_csv(summary, payments, held, recent_activity):
     writer.writerow(["AUDIT LOG - PAYMENT DECISIONS"])
     writer.writerow(["Decision Summary"])
     for r in recent_activity:
-        # Generate plain language line and remove emojis
-        line = log_line(r)
-        # Remove rupee symbol and emojis, replace with Rs
-        line = line.replace("₹", "Rs ")
-        # Remove common emojis
-        line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-        line = line.replace("🚩", "").replace("⚠️", "")
-        line = line.strip()
-        writer.writerow([line])
+        line = decision_line(r)
+        writer.writerow([for_export(line)])
     
     output.seek(0)
     
@@ -1805,7 +1250,6 @@ def export_excel(summary, payments, held, recent_activity):
         from openpyxl.utils import get_column_letter
         import io
         from flask import send_file
-        from src.dashboard import log_line
         
         # Create workbook
         wb = openpyxl.Workbook()
@@ -1850,9 +1294,9 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, p in enumerate(payments, 2):
-            ws_paid.cell(row, 1, p.get("invoice_no", ""))
-            ws_paid.cell(row, 2, p.get("supplier_name", ""))
-            ws_paid.cell(row, 3, f"Rs {p.get('amount', 0):.2f}")
+            ws_paid.cell(row, 1, for_export(p.get("invoice_no")))
+            ws_paid.cell(row, 2, for_export(p.get("supplier_name")))
+            ws_paid.cell(row, 3, rupees(p.get("amount"), sign="Rs "))
             ws_paid.cell(row, 4, p.get("paid_at", "")[:19] if p.get("paid_at") else "")
             ws_paid.cell(row, 5, p.get("decision", ""))
         
@@ -1870,9 +1314,9 @@ def export_excel(summary, payments, held, recent_activity):
             cell.alignment = Alignment(horizontal="center")
         
         for row, h in enumerate(held, 2):
-            ws_flagged.cell(row, 1, h.get("invoice_no", ""))
-            ws_flagged.cell(row, 2, h.get("supplier_name", ""))
-            ws_flagged.cell(row, 3, f"Rs {h.get('amount', 0):.2f}")
+            ws_flagged.cell(row, 1, for_export(h.get("invoice_no")))
+            ws_flagged.cell(row, 2, for_export(h.get("supplier_name")))
+            ws_flagged.cell(row, 3, rupees(h.get("amount"), sign="Rs "))
             ws_flagged.cell(row, 4, h.get("decision", ""))
             ws_flagged.cell(row, 5, h.get("reason", ""))
             ws_flagged.cell(row, 6, h.get("decided_at", "")[:19] if h.get("decided_at") else "")
@@ -1888,16 +1332,9 @@ def export_excel(summary, payments, held, recent_activity):
         ws_audit.column_dimensions['A'].width = 100
         
         for row, r in enumerate(recent_activity, 2):
-            # Generate plain language line and remove emojis
-            line = log_line(r)
-            # Remove rupee symbol and emojis, replace with Rs
-            line = line.replace("₹", "Rs ")
-            # Remove common emojis
-            line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-            line = line.replace("🚩", "").replace("⚠️", "")
-            line = line.strip()
+            line = decision_line(r)
             
-            ws_audit.cell(row, 1, line)
+            ws_audit.cell(row, 1, for_export(line))
             ws_audit.cell(row, 1).alignment = Alignment(wrap_text=True, vertical='top')
         
         # Save to BytesIO
@@ -1921,6 +1358,7 @@ def export_excel(summary, payments, held, recent_activity):
 def export_pdf(summary, payments, held, recent_activity, include_charts=False):
     """Export dashboard data as PDF."""
     try:
+        from xml.sax.saxutils import escape
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import letter, A4
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
@@ -1929,7 +1367,6 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
         from reportlab.lib.enums import TA_CENTER, TA_LEFT
         import io
         from flask import send_file
-        from src.dashboard import log_line
         
         # Create PDF buffer
         buffer = io.BytesIO()
@@ -1994,9 +1431,9 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             paid_data = [['Invoice No', 'Supplier', 'Amount', 'Paid At']]
             for p in payments[:10]:  # Limit to 10 for PDF
                 paid_data.append([
-                    p.get("invoice_no", ""),
-                    p.get("supplier_name", "")[:20],  # Truncate long names
-                    f"Rs {p.get('amount', 0):.2f}",
+                    for_export(p.get("invoice_no")),
+                    for_export(p.get("supplier_name"))[:20],  # Truncate long names
+                    rupees(p.get("amount"), sign="Rs "),
                     p.get("paid_at", "")[:10] if p.get("paid_at") else ""
                 ])
             
@@ -2020,9 +1457,9 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             flagged_data = [['Invoice No', 'Supplier', 'Amount', 'Reason']]
             for h in held[:10]:  # Limit to 10 for PDF
                 flagged_data.append([
-                    h.get("invoice_no", ""),
-                    h.get("supplier_name", "")[:20],
-                    f"Rs {h.get('amount', 0):.2f}",
+                    for_export(h.get("invoice_no")),
+                    for_export(h.get("supplier_name"))[:20],
+                    rupees(h.get("amount"), sign="Rs "),
                     h.get("reason", "")[:30] if h.get("reason") else ""
                 ])
             
@@ -2057,14 +1494,7 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
             )
             
             for r in recent_activity[:30]:  # Limit to 30 for PDF
-                # Generate plain language line and remove emojis
-                line = log_line(r)
-                # Remove rupee symbol and emojis, replace with Rs
-                line = line.replace("₹", "Rs ")
-                # Remove common emojis
-                line = line.replace("✅", "").replace("⏸️", "").replace("🚫", "")
-                line = line.replace("🚩", "").replace("⚠️", "")
-                line = line.strip()
+                line = decision_line(r)
                 
                 # Add status prefix
                 if r.get("decision") == "autopaid":
@@ -2074,7 +1504,7 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
                 elif r.get("decision") == "blocked":
                     line = "[BLOCKED] " + line
                 
-                elements.append(Paragraph(line, audit_style))
+                elements.append(Paragraph(escape(line), audit_style))  # < and & stay text
         
         # Build PDF
         doc.build(elements)
@@ -2094,4 +1524,4 @@ def export_pdf(summary, payments, held, recent_activity, include_charts=False):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=8000, debug=True)
+    app.run(host="127.0.0.1", port=8000, debug=os.environ.get("MUNIMAI_DEBUG") == "1")

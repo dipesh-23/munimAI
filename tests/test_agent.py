@@ -17,6 +17,7 @@ def test_agent_guard_blocks_before_ai_call():
     assert "cannot make payments" in result['reply'].lower()
 
 
+@pytest.mark.live
 def test_agent_simple_question_no_tools():
     """Simple questions should not trigger tool calls."""
     # Skip if no API key (CI environment)
@@ -32,6 +33,7 @@ def test_agent_simple_question_no_tools():
     assert len(result['reply']) > 0, "Should have a reply"
 
 
+@pytest.mark.live
 def test_agent_invoice_question_uses_tool():
     """Invoice-related questions should use the tool."""
     # Skip if no API key
@@ -70,6 +72,7 @@ def test_agent_multiple_guards():
         assert result['tool_calls'] == 0, f"Guard should block tools: {request}"
 
 
+@pytest.mark.live
 def test_agent_requires_asker():
     """Agent should require authenticated user."""
     # Skip if no API key

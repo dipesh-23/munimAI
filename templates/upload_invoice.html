@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Upload a bill - MunimAI{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Upload a bill</h1>
+        <div class="page-subtitle">The AI reads it. Seven fixed checks decide. You approve the exceptions.</div>
+    </div>
+</div>
+
+<form class="card" id="uploadForm">
+    <label for="billFile" id="dropZone" class="drop-zone">
+        <i class="fas fa-file-arrow-up"></i>
+        <strong id="fileName">Choose a bill, or drop it here</strong>
+        <span class="small">PDF, JPG, PNG or WEBP, up to 10 MB. English, Hindi or Marathi.</span>
+        <input type="file" id="billFile" accept=".pdf,.jpg,.jpeg,.png,.webp">
+    </label>
+    <button type="submit" id="uploadButton" disabled>Read and check this bill</button>
+</form>
+
+<div id="working" class="loading-state" hidden>
+    <div class="loading-bars"><div class="loading-bar"></div><div class="loading-bar"></div><div class="loading-bar"></div><div class="loading-bar"></div><div class="loading-bar"></div></div>
+    <div class="loading-text">The AI is reading the bill. <span id="seconds">0</span> s</div>
+</div>
+<div id="uploadProblem" class="alert alert-error" hidden></div>
+<div id="result"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const at = id => document.getElementById(id);
+const problem = text => { at('uploadProblem').textContent = text; at('uploadProblem').hidden = !text; };
+const LIMIT = 10 * 1024 * 1024;
+
+function choose() {
+    const file = at('billFile').files[0];
+    at('fileName').textContent = file ? file.name : 'Choose a bill, or drop it here';
+    const tooLarge = file && file.size > LIMIT;
+    problem(tooLarge ? 'This file is larger than 10 MB. Please choose a smaller one.' : '');
+    at('uploadButton').disabled = !file || tooLarge;
+}
+at('billFile').addEventListener('change', choose);
+for (const name of ['dragover', 'dragleave', 'drop']) at('dropZone').addEventListener(name, event => {
+    event.preventDefault();
+    at('dropZone').classList.toggle('over', name === 'dragover');
+    if (name === 'drop' && event.dataTransfer.files.length) { at('billFile').files = event.dataTransfer.files; choose(); }
+});
+
+at('uploadForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = new FormData();
+    form.append('invoice_file', at('billFile').files[0]);
+    at('uploadButton').disabled = true; at('working').hidden = false; at('result').textContent = ''; problem('');
+    const start = performance.now();
+    const clock = setInterval(() => at('seconds').textContent = Math.round((performance.now() - start) / 1000), 250);
+    try {
+        const reply = await fetch('/api/chat-upload-invoice', { method: 'POST', body: form });
+        const data = await reply.json();
+        if (!reply.ok) problem(data.error || 'The bill could not be processed.');
+        else {
+            if (data.problem) problem(data.message);
+            // The server writes this part, so every value in it is text.
+            const part = await fetch(`/invoice/${data.invoice_id}/result`);
+            at('result').innerHTML = await part.text();
+            at('result').dataset.invoice = data.invoice_id;
+            at('result').scrollIntoView({ behavior: 'smooth' });
+        }
+    } catch { problem('The app could not be reached. Please try again.'); }
+    clearInterval(clock); at('working').hidden = true; at('uploadButton').disabled = false;
+});
+</script>
+{% endblock %}

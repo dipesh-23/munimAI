@@ -10,11 +10,20 @@ from src.gemini_client import call_gemini, configure_gemini
 from tests.fake_gemini import FakeGenerativeModel
 
 
+INVENTED_KEY = "invented-key-for-offline-tests"
+
+
+@pytest.fixture
+def invented_key(monkeypatch):
+    """call_gemini needs some key before it reaches the stand-in model. This one is not real."""
+    monkeypatch.setenv("GEMINI_API_KEY", INVENTED_KEY)
+
+
 # ============================================================
 # Unit Tests (fake model, no API calls)
 # ============================================================
 
-def test_gemini_returns_text_and_tokens():
+def test_gemini_returns_text_and_tokens(invented_key):
     """
     Basic test: call_gemini should return reply text and token counts.
     """
@@ -33,7 +42,7 @@ def test_gemini_returns_text_and_tokens():
     assert result["total_tokens"] == result["prompt_tokens"] + result["completion_tokens"]
 
 
-def test_gemini_retry_on_503():
+def test_gemini_retry_on_503(invented_key):
     """
     When Gemini returns 503 three times, it should retry and then fail with a user-friendly error.
     """
@@ -52,7 +61,7 @@ def test_gemini_retry_on_503():
     assert len(fake_model.calls) == 3
 
 
-def test_gemini_success_after_retry():
+def test_gemini_success_after_retry(invented_key):
     """
     If Gemini fails twice but succeeds on the third attempt, it should return the response.
     """
@@ -74,7 +83,7 @@ def test_gemini_success_after_retry():
     assert len(fake_model.calls) == 3
 
 
-def test_gemini_key_not_logged(caplog):
+def test_gemini_key_not_logged(caplog, invented_key):
     """
     The API key should never appear in logs, even in error messages.
     """
@@ -88,12 +97,12 @@ def test_gemini_key_not_logged(caplog):
             )
     
     # Check all log messages
-    api_key = os.getenv("GEMINI_API_KEY", "")
+    assert caplog.records, "Nothing was logged, so this test would prove nothing"
     for record in caplog.records:
-        assert api_key not in record.message, f"API key found in log: {record.message}"
+        assert INVENTED_KEY not in record.getMessage()
 
 
-def test_gemini_timeout_config():
+def test_gemini_timeout_config(invented_key):
     """
     The timeout should be passed to the API request options.
     """
@@ -111,9 +120,9 @@ def test_gemini_timeout_config():
     assert fake_model.calls[0]["request_options"]["timeout"] == 15
 
 
-def test_gemini_temperature_config():
+def test_gemini_never_sends_temperature(invented_key):
     """
-    The temperature should be passed to the generation config.
+    Module 2, A7: temperature is never sent, so Google's own default is used.
     """
     fake_model = FakeGenerativeModel(responses=["Test"])
     
@@ -121,16 +130,15 @@ def test_gemini_temperature_config():
         result = call_gemini(
             message="Test",
             system_instruction="Test",
-            temperature=0.0,
         )
     
-    # Check that temperature was passed
+    # Check that no temperature was passed
     assert len(fake_model.calls) == 1
     gen_config = fake_model.calls[0]["generation_config"]
-    assert gen_config.temperature == 0.0
+    assert getattr(gen_config, "temperature", None) is None
 
 
-def test_gemini_empty_message():
+def test_gemini_empty_message(invented_key):
     """
     Empty messages should raise ValueError.
     """
@@ -147,7 +155,7 @@ def test_gemini_empty_message():
         )
 
 
-def test_gemini_other_error():
+def test_gemini_other_error(invented_key):
     """
     Non-503 errors should fail immediately (no retries).
     """
@@ -193,7 +201,6 @@ def test_gemini_live_call():
     result = call_gemini(
         message="What is 2 + 2?",
         system_instruction="You are a helpful math assistant. Reply in English.",
-        temperature=0.0,
     )
     
     # Check structure
@@ -230,7 +237,6 @@ def test_gemini_live_hindi():
     result = call_gemini(
         message="MunimAI kya hai?",
         system_instruction="You are MunimAI, an AI payment assistant. Reply in Hindi.",
-        temperature=0.7,
     )
     
     # Check that we got a response
