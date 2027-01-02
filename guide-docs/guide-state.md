@@ -1,6 +1,6 @@
 # G.U.I.D.E. state
 
-**Last updated:** 2026-12-31T12:48:13Z
+**Last updated:** 2027-01-02T17:45:54Z
 **Active module:** Demo sprint. It replaces Modules 4 to 8 and has no stage stops, see the audit entry of 2026-12-31T11:20:03Z
 **Active stage:** All parts of the demo sprint are done. The results are in the last entry of `guide-docs/audit.md`.
 **Last completed stage:** Demo sprint, Parts 0 to 6 and the final check.
@@ -16,15 +16,15 @@
 | 4 | Execution plan | Discover | Approved | `guide-docs/discover/plans/execution-plan.md` |
 | 5 | Code generation plan | Build | Approved, with three changes | `guide-docs/build/plans/code-generation-plan.md` |
 | 6 | Code and test run | Build | Approved | `guide-docs/build/test-report.md` |
-| 7 | Finish | Deploy | Done | commit `2de9739` |
+| 7 | Finish | Deploy | Done | commit `72910dc` |
 
 ## Modules
 
 | Module | Status |
 |---|---|
-| 1. Decision rules | Finished, commit `ad61dac`. Documents in `guide-history/module-1/` |
-| 2. Reading and matching | Finished, commit `a9dcb46`. Documents in `guide-history/module-2/` |
-| 3. Payment records | Finished, commit `2de9739` |
+| 1. Decision rules | Finished, commit `c033dc1`. Documents in `guide-history/module-1/` |
+| 2. Reading and matching | Finished, commit `b39f046`. Documents in `guide-history/module-2/` |
+| 3. Payment records | Finished, commit `72910dc` |
 | 4. Security | Done for the demo in the demo sprint. What is missing is in the "Later" list of `README.md` |
 | 5. Owner review | Done for the demo in the demo sprint. What is missing is in the "Later" list of `README.md` |
 | 6. Pages and dashboard | Done for the demo in the demo sprint. What is missing is in the "Later" list of `README.md` |

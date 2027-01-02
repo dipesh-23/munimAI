@@ -1670,3 +1670,139 @@ Start with Part 0 now.
 - **Mistake found and corrected:** the new handbook and the chat said that the owner can change bank details on the Suppliers page. Editing suppliers is hidden, so both now say what is possible today.
 
 **Decision:** The message approved the commits and the push. Moved to "Later" in `README.md`: correcting a reading, all checks again at approval, editing suppliers and orders, slowing down repeated logins, past weeks in exports, Linux setup, removing unused files.
+
+> The next 8 entries were all written at 2027-01-02T17:45:54Z, copied by a script from the session record. "Sent" is the time of each message in that record.
+
+## Remove the co-author lines, 2027-01-02T17:45:54Z
+
+**Sent:** 2026-12-31T12:59:49Z
+**user said:**
+
+`````text
+Remove the Claude co-author line from every commit on main. I approve one force-push for this only. Do not make any new commit.
+
+1. In my user settings file, %USERPROFILE%\.claude\settings.json, add this and keep everything else in the file:
+   "attribution": { "commit": "", "pr": "", "sessionUrl": false }
+
+2. Run git fetch. Check that origin/main and local main are both 66cdddc and that no tracked file has uncommitted changes. If not, stop and tell me.
+
+3. In Git Bash, run:
+   git branch backup-before-cleanup
+   FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --msg-filter 'sed "/^Co-Authored-By: Claude/d" | git stripspace' 1c02f88..main
+
+4. Check that git diff backup-before-cleanup main prints nothing, and that git log main --format=%B contains no "Claude" or "anthropic". If either check fails, stop.
+
+5. Run: git push --force-with-lease=main:66cdddc origin main
+
+6. Show me git log origin/main --format="%h %an %s %(trailers)". Keep backup-before-cleanup on this computer and never push it.
+
+From now on, never add a co-author line, a "Generated with" line or a session link to a commit or pull request.
+`````
+
+**Done:** Rewrote the messages of 9 commits on `main`, and pushed with the one approved force-push (`66cdddc` to `b10b60c`). The files did not change. Old and new commit numbers: Module 1 `ad61dac` is now `c033dc1`, Module 2 `a9dcb46` is now `b39f046`, Module 3 `2de9739` is now `72910dc`, end of the demo sprint `66cdddc` is now `b10b60c`. Earlier entries here keep the old numbers.
+**Decision:** From now on, no co-author line, "Generated with" line or session link.
+
+## Tidy the README, 2027-01-02T17:45:54Z
+
+**Sent:** 2026-12-31T13:05:41Z
+**user said:**
+
+`````text
+Do only these steps:
+
+1. Add a new line /CLAUDE.md to the end of .gitignore.
+2. Run git rm --cached CLAUDE.md. Keep the file on my computer.
+3. In README.md, delete the table row that starts with | `guide-docs/` |. Change nothing else, and keep every mention of Gemini and the AI features.
+4. Check that CLAUDE.md is still on disk, that git ls-files CLAUDE.md prints nothing, and that git status shows only .gitignore, README.md, CLAUDE.md and files that were already changed or untracked.
+5. Commit only .gitignore, README.md and the removal of CLAUDE.md, with the message "Tidy README and ignore local notes" and no co-author line. Push to main normally, no force-push.
+`````
+
+**Done:** Commit `a82a6ec`, pushed normally. `CLAUDE.md` stays on the user's computer and is no longer in Git.
+**Decision:** As the message says.
+
+## The false message about a missing key, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:05:47Z
+**user said:**
+
+`````text
+(base) PS E:\kvsva\Desktop\munim Ai\munimAI> uv run python demo.py
+
+The demo shop is ready: http://127.0.0.1:8000
+Upload the bills from E:\kvsva\Desktop\munim Ai\munimAI\sample_bills in the order of their numbers.
+There is no GEMINI_API_KEY, so every bill will be held. Use --saved-readings to show the demo without a key.
+Press Ctrl+C to stop.
+
+ * Serving Flask app 'app'
+ * Debug mode: off
+2027-01-02 22:35:12,542 - werkzeug - INFO - WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on http://127.0.0.1:8000
+2027-01-02 22:35:12,545 - werkzeug - INFO - Press CTRL+C to quit
+
+
+why is it saying no gemini API key,i have pasted one??
+`````
+
+**Done:** The message was a mistake in `demo.py`: it looked for the key before `.env` was read. Fixed, with a test. `.env` was not opened. Tests: 749 passed, 0 failed, 12 skipped.
+**Decision:** Not committed at this point.
+
+## Pull the latest version, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:11:39Z
+**user said:**
+
+`````text
+pull latest version from the default branch and check for what changed
+`````
+
+**Done:** Pulled 8 commits by Dipesh (`6ae1b06`), which prepare the app for Vercel. Found: `python-magic` hangs on Windows, `WEEKLY_BUDGET_LOGIC.md` was partly wrong, and the database on Vercel is temporary.
+**Decision:** Nothing changed until the user decided.
+
+## Correct the budget document, the package and the README, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:27:08Z
+**user said:**
+
+`````text
+The budget document is partly wrong. It gives a default budget of ₹50,000, but the shop data says ₹60,000. It also counts blocked bills as pending, but the app counts only waiting bills that the owner could still approve.:fix this and make it changable resonably of needed
+Uploads hang on Windows. python-magic needs a system file that it doesn't bring along. On your laptop it picks up one from Git instead, and then hangs or crashes. With a stand-in for this package, all 749 tests pass on the new versions, so it is the only problem.:its ok if it faails in vercel,but once someone clones our git repo and sets it up according to readme.md,it should be functional properly,correct all that and include links in readme.md for navigation to all important files with reference
+`````
+
+**Done:** Removed `python-magic`; `file_type()` in `src/gemini_client.py` does its job without a system library. Rewrote `WEEKLY_BUDGET_LOGIC.md`, with a test that plays its example. Added a Change link for the budget, new setup steps and 35 links in the README. Two fresh clones, on Windows 11 and Ubuntu 22.04: 8 of 8 sample bills as planned, 763 tests passed, 0 failed, 12 skipped. Commit `795d21b`. No Gemini call.
+**Decision:** The user allowed the change of the package list and the lock file, and accepts that Vercel may fail.
+
+## Question about python-magic, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:41:35Z
+**user said:**
+
+`````text
+python-magic what does this do?
+`````
+
+**Done:** Explained it. Nothing changed.
+**Decision:** None.
+
+## Question about the README, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:43:18Z
+**user said:**
+
+`````text
+is it mentioned in readme to use uv run python demo.py?
+`````
+
+**Done:** Answered: yes, in the section "Run it", with and without a key. Nothing changed.
+**Decision:** None.
+
+## Update the audit trail, 2027-01-02T17:45:54Z
+
+**Sent:** 2027-01-02T17:44:31Z
+**user said:**
+
+`````text
+ok update the audit and force push it to default branch so that this change is in github, also it should not affect the working of vercel link app
+`````
+
+**Done:** Added the missing entries, and the new commit numbers in `guide-state.md`. Found that the default branch on GitHub is `main-tmp`, 7 commits behind `main`. Both branches get this commit with a normal push, because nothing has to be overwritten.
+**Decision:** The user approved the push to the default branch. Only documents change, so the app on Vercel keeps the same code.
