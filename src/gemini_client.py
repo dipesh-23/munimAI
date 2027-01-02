@@ -196,6 +196,24 @@ def call_gemini(
     raise RuntimeError("AI service unavailable. Please try again.")
 
 
+def file_type(path) -> str:
+    """
+    The type of a bill, from its first bytes and not from its name. No extra system
+    library is needed for this, so it works the same on Windows, macOS and Linux.
+    """
+    with open(path, "rb") as file:
+        start = file.read(1024)
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if start.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if start[:4] == b"RIFF" and start[8:12] == b"WEBP":
+        return "image/webp"
+    if b"%PDF-" in start:  # a PDF may have a few other bytes before its header
+        return "application/pdf"
+    return "unknown"
+
+
 def call_gemini_vision(
     image_path: str,
     prompt: str,
@@ -237,10 +255,7 @@ def call_gemini_vision(
     
     # Auto-detect MIME type if not provided
     if mime_type is None:
-        import magic
-        mime = magic.Magic(mime=True)
-        mime_type = mime.from_file(str(file_path))
-        logger.info(f"Auto-detected MIME type: {mime_type}")
+        mime_type = file_type(file_path)
     
     # Validate supported formats
     supported_mimes = [

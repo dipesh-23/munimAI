@@ -117,6 +117,13 @@ def build_app(saved_readings: bool = False):
     return app
 
 
+def key_is_there() -> bool:
+    """Read .env first, because the app itself reads it only when the first bill arrives."""
+    from dotenv import load_dotenv
+    load_dotenv(ROOT / ".env")
+    return bool(os.environ.get("GEMINI_API_KEY"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start MunimAI with a fresh demo shop.")
     parser.add_argument("--saved-readings", action="store_true", help="use saved AI answers for the sample bills instead of Gemini")
@@ -131,7 +138,7 @@ def main() -> None:
     print(f"Upload the bills from {BILLS} in the order of their numbers.")
     if options.saved_readings:
         print("Saved AI readings are used. No bill is sent to Gemini.")
-    elif not os.environ.get("GEMINI_API_KEY"):
+    elif not key_is_there():
         print("There is no GEMINI_API_KEY, so every bill will be held. Use --saved-readings to show the demo without a key.")
     print("Press Ctrl+C to stop.\n", flush=True)
     app.run(host=ADDRESS, port=PORT, debug=False)

@@ -49,17 +49,36 @@ The one exception: a bill that the owner rejected before waits when it comes bac
 
 ## Run it
 
-You need Windows, [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. A free [Gemini API key](https://aistudio.google.com/app/apikey) is needed to read new bills.
+You need [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs the right Python (3.12) and all packages by itself. These steps were tested in a fresh clone on Windows 11 and Ubuntu 22.04. macOS should work the same way, but was not tested.
+
+**1. Get the code and the packages**
 
 ```powershell
+git clone https://github.com/dipesh-23/munimAI.git
+cd munimAI
 uv sync --frozen
-Copy-Item .env.example .env     # then write your key into .env
-uv run python demo.py           # a fresh demo shop, at http://127.0.0.1:8000
 ```
 
-Press **Login**: the demo login is filled in, and the password is `demo123`. Then upload the bills in `sample_bills/` in the order of their numbers. [DEMO.md](DEMO.md) has the whole script.
+**2. Start the demo without a key.** It uses the answers that Gemini really gave for the sample bills. The checks and the test payments run as always.
 
-**Without a key**, use `uv run python demo.py --saved-readings`. It uses the answers that Gemini really gave for the sample bills. The checks and the test payments run as always.
+```powershell
+uv run python demo.py --saved-readings
+```
+
+Open http://127.0.0.1:8000. Every start gives a fresh demo shop, and Ctrl+C stops it.
+
+**3. Or read bills live.** Get a free [Gemini API key](https://aistudio.google.com/app/apikey), copy the example file, and write your key into `.env`:
+
+```powershell
+Copy-Item .env.example .env     # Windows
+cp .env.example .env            # macOS and Linux
+```
+
+```powershell
+uv run python demo.py
+```
+
+Press **Login**: the demo login is filled in, and the password is `demo123`. Then upload the bills in [`sample_bills/`](sample_bills) in the order of their numbers. [DEMO.md](DEMO.md) has the whole script.
 
 | Bill | What is special | Decision |
 |---|---|---|
@@ -120,17 +139,50 @@ The decision function has no database and no AI inside. We decided 10,000 genera
 - Edit suppliers and orders. Today they can only be added.
 - Slow down repeated wrong passwords.
 - Choose a past week in the exports.
-- Linux setup. One pinned package, `python-magic-bin`, has no Linux version.
 - Remove files that are no longer used.
 
 ## Find your way
 
-| Where | What |
+**Documents**
+
+| File | What is in it |
 |---|---|
-| `src/decide_payment.py` | The seven checks |
-| `src/payment_processor.py` | Decide, approve, reject and pay, each in one locked step |
-| `src/invoice_reader.py` | Reading a bill with Gemini |
-| `src/gateway.py`, `src/audit.py` | The test payment, and the audit trail |
-| `src/agent.py`, `src/shop_facts.py`, `src/guard.py` | The assistant, its read-only facts, and the refusals |
-| `handbook/payment-policy.md` | The policy in plain words, which the assistant searches |
-| `tests/` | The tests. Those that call Gemini are skipped, unless `RUN_LIVE=1` is set. |
+| [DEMO.md](DEMO.md) | The demo script, click by click, with answers to likely questions |
+| [docs/results.md](docs/results.md) | The measured results, bill by bill |
+| [handbook/payment-policy.md](handbook/payment-policy.md) | The payment policy in plain words, which the assistant searches |
+| [WEEKLY_BUDGET_LOGIC.md](WEEKLY_BUDGET_LOGIC.md) | What counts towards the weekly budget, and how to change it |
+| [SPEC.md](SPEC.md) | The first specification. Where it differs from the code, the handbook is right. |
+
+**Programs to run**
+
+| File | What it does |
+|---|---|
+| [demo.py](demo.py) | Starts a fresh demo shop |
+| [app.py](app.py) | The web app: all pages and addresses |
+| [check.py](check.py) | Runs all offline tests and three more checks |
+| [evaluate.py](evaluate.py) | Measures the rules, the speed and the AI's reading |
+
+**How a bill goes through the code**
+
+| Step | File |
+|---|---|
+| 1. Gemini reads the bill | [src/invoice_reader.py](src/invoice_reader.py), [src/gemini_client.py](src/gemini_client.py) |
+| 2. Find the supplier and the order | [src/supplier_matcher.py](src/supplier_matcher.py), [src/order_matcher.py](src/order_matcher.py) |
+| 3. The seven checks decide | [src/decide_payment.py](src/decide_payment.py) |
+| 4. Pay, hold or block, in one locked step | [src/payment_processor.py](src/payment_processor.py) |
+| 5. The test payment | [src/gateway.py](src/gateway.py) |
+| 6. The audit trail | [src/audit.py](src/audit.py) |
+| 7. Plain sentences and masked bank details | [src/explain.py](src/explain.py), [src/masking.py](src/masking.py) |
+
+**Everything else**
+
+| File or folder | What it is |
+|---|---|
+| [src/agent.py](src/agent.py), [src/shop_facts.py](src/shop_facts.py), [src/guard.py](src/guard.py), [src/rag.py](src/rag.py) | The assistant, its read-only facts, the refusals, and the policy search |
+| [src/db.py](src/db.py) | The database tables, and the rules that stop a second payment |
+| [src/dashboard.py](src/dashboard.py) | The week and its totals |
+| [src/auth.py](src/auth.py) | Login and passwords |
+| [templates/](templates) | The pages |
+| [data/](data) | The invented shop: [settings](data/shop.csv), [suppliers](data/suppliers.csv), [orders](data/orders.csv) and [earlier payments](data/payments.csv) |
+| [sample_bills/](sample_bills) | The eight bills of the demo |
+| [tests/](tests) | The tests. Those that call Gemini are skipped, unless `RUN_LIVE=1` is set. |

@@ -15,7 +15,7 @@
 </div>
 
 <div class="card">
-    <div class="card-header">Weekly budget: {{ summary.budget|money }}</div>
+    <div class="card-header">Weekly budget: {{ summary.budget|money }} <a class="small" href="/settings">Change</a></div>
     {% set full = [summary.budget, summary.paid + summary.pending, 1]|max %}
     <div class="budget-bar" aria-hidden="true">
         <div class="paid" style="width: {{ '%.2f'|format(summary.paid / full * 100) }}%"></div>

@@ -662,3 +662,69 @@ def test_the_week_is_exact_for_every_way_a_time_is_written(owner, paid_at, count
     run_sql("UPDATE payments SET paid_at = ? WHERE payment_id = 1", (paid_at,))
     found = get_this_week_payments(datetime(2025, 1, 15, 12, 0, tzinfo=INDIA))
     assert len(found) == int(counts)
+
+
+def test_the_start_message_finds_the_key_in_the_env_file(tmp_path, monkeypatch):
+    import demo
+    monkeypatch.setattr(demo, "ROOT", tmp_path)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert not demo.key_is_there()
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=INVENTED_TEST_VALUE\n", encoding="utf-8")
+    assert demo.key_is_there()
+
+
+# ============================================================
+# A fresh clone works, and its documents are right
+# ============================================================
+
+@pytest.mark.parametrize("start, expected", [
+    (b"%PDF-1.7\n", "application/pdf"), (b"\n\n%PDF-1.4\n", "application/pdf"), (b"\xff\xd8\xff\xe0", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"), (b"RIFF\x10\x00\x00\x00WEBPVP8 ", "image/webp"),
+    (b"RIFF\x10\x00\x00\x00WAVEfmt ", "unknown"), (b"MZ\x90\x00", "unknown"), (b"<html>", "unknown"), (b"", "unknown"),
+])
+def test_the_type_of_a_bill_comes_from_its_content(tmp_path, start, expected):
+    from src.gemini_client import file_type
+    bill = tmp_path / "bill.pdf"  # the name says nothing
+    bill.write_bytes(start)
+    assert file_type(bill) == expected
+
+
+def test_no_package_needs_a_system_library_that_a_fresh_clone_lacks():
+    for name in ("pyproject.toml", "uv.lock", "requirements.txt"):
+        assert "python-magic" not in (PROJECT / name).read_text(encoding="utf-8"), name
+
+
+@pytest.mark.parametrize("name", ["README.md", "WEEKLY_BUDGET_LOGIC.md"])
+def test_every_link_to_a_file_works(name):
+    links = re.findall(r"\]\((?!https?:)([^)#]+)\)", (PROJECT / name).read_text(encoding="utf-8"))
+    wrong = [link for link in links if not (PROJECT / link).exists() or (PROJECT / link).resolve().name != Path(link).name]
+    assert links and not wrong
+
+
+def test_the_budget_document_matches_the_code(owner, password, gemini, demo_shop):
+    """Every row of the example is played with the sample bills and compared with the Dashboard."""
+    text = (PROJECT / "WEEKLY_BUDGET_LOGIC.md").read_text(encoding="utf-8")
+    assert f"starting value: **₹{run_sql('SELECT weekly_budget FROM shop')[0]['weekly_budget']:,.0f}**" in text
+    example = text[text.index("| Start |"):text.index("The owner may approve")]
+    rows = [[cell.strip() for cell in line.strip("| ").split("|")] for line in example.splitlines() if line.startswith("|")]
+    assert len(rows) == 11
+
+    def upload_label(label):
+        reading = {**{field: label[field] for field in FIELDS}, "confidence": 0.95}
+        upload(owner, gemini, reading, name=label["file"], content=(BILLS / label["file"]).read_bytes())
+
+    steps = [lambda: None, *(lambda label=label: upload_label(label) for label in LABELS),
+             lambda: owner.post("/api/invoices/6/reject", json={"password": PASSWORD}), lambda: approve(owner, 8)]
+    for step, row in zip(steps, rows, strict=True):
+        step()
+        paid, waiting, left = row[-3:]
+        shown = page(owner, "/dashboard")
+        left = f"Over by: {left[1:]}" if left.startswith("-") else f"Left: {left}"
+        for words in (f"Paid: {paid}", f"Waiting: {waiting}", left):
+            assert words in shown, (row[0], words)
+
+
+def test_the_budget_can_be_changed_from_the_dashboard(owner, password):
+    assert '<a class="small" href="/settings">Change</a>' in owner.get("/dashboard").get_data(as_text=True)
+    assert owner.post("/api/settings/budget", json={"weekly_budget": 75000, "password": password}).status_code == 200
+    assert "Weekly budget: ₹75,000" in page(owner, "/dashboard")
