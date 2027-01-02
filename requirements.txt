@@ -228,7 +228,8 @@ python-magic==0.4.27
     # via munimai (pyproject.toml)
 python-multipart==0.0.37
     # via mcp
-# pywin32==312 (Windows only, removed for Linux deployment)
+pywin32==312 ; sys_platform == 'win32'
+    # via mcp (Windows only)
 pyyaml==6.0.5
     # via langchain-core
 referencing==0.37.0
